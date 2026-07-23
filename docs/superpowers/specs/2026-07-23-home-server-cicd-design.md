@@ -83,8 +83,10 @@ CI-job использует GitHub-hosted Ubuntu runner, PostgreSQL 16 и сущ
 Production-job:
 
 1. Проверяет, что событие разрешает деплой `main`.
-2. Получает GitHub Environment `production` с ограничением deployment branch
-   на `main`.
+2. Проверяет ветку непосредственно в условии job. Если тариф GitHub
+   поддерживает Environments для приватных репозиториев, job дополнительно
+   получает Environment `production` с ограничением deployment branch на
+   `main`; наличие платной функции не является условием работы CI/CD.
 3. Захватывает concurrency-группу `infoservice-production`; второй деплой
    ожидает завершения первого и не отменяет уже начатый.
 4. Скачивает точный проверенный commit.
@@ -118,9 +120,12 @@ Workflow из pull request никогда не назначается self-hoste
 вывода env-файла, `docker inspect` с окружением контейнеров или других команд,
 которые могут раскрыть секреты в Actions logs.
 
-GitHub Environment `production` используется для истории deployments и
-ограничения ветки. Ручное подтверждение Environment не требуется, поскольку
-push в `main` должен разворачиваться автоматически.
+Проверка события и `refs/heads/main` внутри workflow является каноническим
+ограничением ветки и работает на GitHub Free. Если тариф GitHub поддерживает
+Environments для приватных репозиториев, Environment `production`
+дополнительно используется для истории deployments и дублирующего ограничения
+ветки. Ручное подтверждение Environment не требуется, поскольку push в `main`
+должен разворачиваться автоматически.
 
 ## 6. Ошибки, диагностика и восстановление
 
