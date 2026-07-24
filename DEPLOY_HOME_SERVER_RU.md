@@ -117,6 +117,9 @@ ENABLE_OPENBB=false
 
 Никогда не отправляйте `.env`, `APP_ENCRYPTION_KEY`, токен BotFather или резервную копию базы в GitHub/Telegram.
 
+Для CI/CD итоговый файл переносится в
+`/etc/infoservice/infoservice.env`; checkout runner не содержит `.env`.
+
 ## 6. Запустить сервис
 
 ```bash
@@ -189,12 +192,45 @@ docker compose exec -T postgres pg_dump -U infoservice infoservice > "backups/in
 
 Храните копии вне этой машины в зашифрованном месте. В резервной базе находятся зашифрованные пользовательские ключи; для их расшифровки всё равно нужен `APP_ENCRYPTION_KEY`.
 
-Восстановление делайте только при остановленных приложениях и с понятной целью:
+Перед восстановлением сначала проверьте состояние Compose. Если текущий
+PostgreSQL доступен, обязательно сделайте отдельный safety dump и убедитесь,
+что файл не пуст:
+
+```bash
+docker compose ps
+mkdir -p backups
+safety_backup="backups/infoservice-pre-restore-$(date -u +%Y%m%dT%H%M%SZ).sql"
+docker compose exec -T postgres pg_dump -U infoservice infoservice \
+  > "${safety_backup}.tmp" &&
+  mv -- "${safety_backup}.tmp" "$safety_backup"
+test -s "$safety_backup"
+```
+
+Если PostgreSQL недоступен, safety dump создать невозможно: зафиксируйте это до
+продолжения. Затем остановите приложения и запустите (или оставьте запущенным)
+только PostgreSQL:
 
 ```bash
 docker compose stop bot scheduler worker
-docker compose exec -T postgres psql -U infoservice -d infoservice < backups/имя-файла.sql
-docker compose up -d
+docker compose up -d --wait --wait-timeout 300 postgres
+docker compose ps
+```
+
+SQL-дамп не очищает существующую схему. **Не импортируйте дамп в базу с
+существующими данными:** перед следующей командой оператор должен осознанно
+пересоздать или полностью очистить целевую базу и убедиться, что выбрана именно
+она. Это руководство намеренно не автоматизирует разрушительную очистку, не
+удаляет Docker volume и не выполняет rollback.
+
+Восстановите дамп с немедленной остановкой при первой SQL-ошибке, затем
+дождитесь готовности всех сервисов и проверьте их состояние:
+
+```bash
+docker compose exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U infoservice -d infoservice \
+  < backups/имя-файла.sql
+docker compose up -d --wait --wait-timeout 300
+docker compose ps
 ```
 
 ## 10. Частые команды
@@ -218,8 +254,243 @@ ENV_FILE=.env.example docker compose config --quiet
 
 Не используйте `docker compose down -v`, если не хотите удалить PostgreSQL volume и все данные.
 
-## 11. GitHub CI/CD — позже
+## 11. Подготовить production-файлы для CI/CD
 
-Сейчас обновление вручную через `git pull` безопаснее и проще. Когда базовый запуск стабилен, можно поставить self-hosted GitHub Actions runner прямо на эту машину. Тогда push в `main` будет автоматически выполнять тесты, миграции и `docker compose up -d --build`, без публичного SSH-порта.
+До регистрации runner репозиторий должен быть приватным. На сервере создайте
+отдельного deploy-пользователя и постоянные каталоги:
 
-Перед включением автодеплоя обязательно оставьте рабочие резервные копии базы и ограничьте права runner-пользователя.
+```bash
+sudo useradd --create-home --shell /bin/bash infoservice-deploy
+sudo usermod -aG docker infoservice-deploy
+sudo install -d -m 0750 -o infoservice-deploy -g infoservice-deploy \
+  /etc/infoservice /opt/infoservice /opt/infoservice/backups /opt/actions-runner
+sudo install -m 0600 -o infoservice-deploy -g infoservice-deploy \
+  /dev/null /etc/infoservice/infoservice.env
+sudoedit /etc/infoservice/infoservice.env
+```
+
+Перенесите в этот файл значения из раздела 5. Не добавляйте production-секреты
+в GitHub Secrets: deploy читает их непосредственно на сервере.
+
+Перед каждой попыткой запуска deployment, после обязательного backup уже
+работающей базы (если он требуется), скрипт атомарно обновляет
+`/opt/infoservice/docker-compose.yml` копией Compose-файла из checkout. Поэтому
+файл отражает конфигурацию последней попытки deployment, даже если последующий
+`docker compose up` завершился ошибкой. В этом operations-файле нет env-файла
+и production-секретов; он нужен только для ручных команд CI/CD вне checkout
+runner.
+
+## 12. Установить self-hosted runner
+
+Скачайте и проверьте GitHub Actions Runner v2.336.0:
+
+```bash
+sudo -iu infoservice-deploy bash -lc '
+  cd /opt/actions-runner
+  curl -fL \
+    -o actions-runner-linux-x64-2.336.0.tar.gz \
+    https://github.com/actions/runner/releases/download/v2.336.0/actions-runner-linux-x64-2.336.0.tar.gz
+  echo "04cf0be1aff4c3ec3554466c39124ca250e3effd8873bb7e8d68535aa9505d5d  actions-runner-linux-x64-2.336.0.tar.gz" \
+    | sha256sum -c -
+  tar xzf actions-runner-linux-x64-2.336.0.tar.gz
+'
+sudo /opt/actions-runner/bin/installdependencies.sh
+```
+
+В приватном репозитории откройте **Settings → Actions → Runners → New
+self-hosted runner** и скопируйте одноразовый registration token. Настройте
+runner от выделенного пользователя:
+
+```bash
+sudo -iu infoservice-deploy bash -lc '
+  cd /opt/actions-runner
+  read -rsp "Runner registration token: " RUNNER_REGISTRATION_TOKEN
+  echo
+  ./config.sh \
+    --url https://github.com/AntonL9vov/InfoService \
+    --token "$RUNNER_REGISTRATION_TOKEN" \
+    --name infoservice-home \
+    --labels infoservice-production \
+    --unattended
+  unset RUNNER_REGISTRATION_TOKEN
+'
+```
+
+Установите runner как системную службу:
+
+```bash
+sudo /opt/actions-runner/svc.sh install infoservice-deploy
+sudo /opt/actions-runner/svc.sh start
+sudo /opt/actions-runner/svc.sh status
+sudo systemctl enable --now docker
+```
+
+В GitHub runner должен отображаться как **Idle** с метками `self-hosted`,
+`linux`, `x64` и `infoservice-production`. Runner принимает задания через
+исходящий HTTPS-порт 443; открывать входящий SSH-порт для CI/CD не требуется.
+
+## 13. Автоматический и ручной деплой
+
+Push в `main` сначала выполняет тесты на GitHub-hosted runner. Только после их
+успеха deploy-job поступает на `infoservice-home`.
+
+Для ручного запуска откройте **Actions → tests → Run workflow**, выберите
+ветку `main` и нажмите **Run workflow**. Событие `workflow_dispatch` выполняет
+те же тесты и тот же deploy-скрипт.
+
+Во время deploy runner использует:
+
+```bash
+docker compose --project-name infoservice \
+  --env-file /etc/infoservice/infoservice.env \
+  up -d --build --remove-orphans --wait --wait-timeout 300
+```
+
+Перед обновлением работающей установки создаётся backup в
+`/opt/infoservice/backups`; сохраняются 14 последних дампов.
+
+```bash
+# Validate production configuration
+sudo -iu infoservice-deploy bash -lc '
+  ENV_FILE=/etc/infoservice/infoservice.env \
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml config --quiet
+'
+
+# Show production status
+sudo -iu infoservice-deploy bash -lc '
+  ENV_FILE=/etc/infoservice/infoservice.env \
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml ps
+'
+
+# Show safe recent service logs
+sudo -iu infoservice-deploy bash -lc '
+  ENV_FILE=/etc/infoservice/infoservice.env \
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml \
+    logs --tail=200 migrate bot scheduler worker
+'
+
+# Restart only the worker
+sudo -iu infoservice-deploy bash -lc '
+  ENV_FILE=/etc/infoservice/infoservice.env \
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml restart worker
+'
+```
+
+## 14. Диагностика и восстановление CI/CD
+
+При ошибке откройте deploy-job в GitHub Actions. Он выводит состояние Compose и
+последние 200 строк логов без содержимого env-файла.
+
+Проверить runner на сервере:
+
+```bash
+sudo /opt/actions-runner/svc.sh status
+sudo journalctl -u "$(systemctl list-units --type=service --all \
+  'actions.runner.AntonL9vov-InfoService.*' --no-legend \
+  | awk 'NR==1 {print $1}')" --since "30 minutes ago"
+```
+
+Для установки CI/CD этот раздел заменяет процедуру восстановления из раздела 9:
+здесь команды выполняются от `infoservice-deploy`, с production env-файлом и
+постоянным operations-файлом Compose. Автоматический rollback базы не
+используется. Никогда не выполняйте `docker compose down -v`, если хотите
+сохранить пользователей, отчёты и credentials.
+
+Откройте интерактивную оболочку deploy-пользователя и задайте единственный
+production-вызов Compose:
+
+```bash
+sudo -iu infoservice-deploy
+set -Eeuo pipefail
+export ENV_FILE=/etc/infoservice/infoservice.env
+compose() {
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml \
+    "$@"
+}
+
+compose stop bot scheduler worker
+compose up -d postgres
+compose ps
+```
+
+Убедитесь, что PostgreSQL 16 доступен, затем создайте safety dump. Если
+`pg_isready` или `pg_dump` завершается с ошибкой, не переходите к разрушительному
+этапу:
+
+```bash
+compose exec -T postgres pg_isready -U infoservice -d infoservice
+safety_backup="/opt/infoservice/backups/infoservice-$(date -u +%Y%m%dT%H%M%SZ)-pre-restore.sql"
+safety_backup_tmp="${safety_backup}.tmp"
+if compose exec -T postgres pg_dump -U infoservice infoservice > "$safety_backup_tmp"; then
+  test -s "$safety_backup_tmp"
+  mv -- "$safety_backup_tmp" "$safety_backup"
+else
+  status=$?
+  rm -f -- "$safety_backup_tmp"
+  exit "$status"
+fi
+test -s "$safety_backup"
+```
+
+Имя safety dump содержит UTC timestamp перед суффиксом
+`-pre-restore.sql`, соответствует маске `infoservice-*.sql` и участвует в
+обычном хранении 14 последних backup-файлов при следующем успешном deploy.
+
+Теперь введите абсолютный путь к выбранному SQL-файлу. `realpath` раскрывает
+символические ссылки и `..`; проверка после него не позволяет выбрать файл вне
+`/opt/infoservice/backups/`:
+
+```bash
+read -r -p "Абсолютный путь к backup: " selected_backup_input
+if [[ "$selected_backup_input" == /opt/infoservice/backups/* ]]; then
+  :
+else
+  printf 'Укажите абсолютный путь внутри /opt/infoservice/backups/.\n' >&2
+  exit 1
+fi
+if ! selected_backup="$(realpath -e -- "$selected_backup_input")"; then
+  printf 'Backup не найден.\n' >&2
+  exit 1
+fi
+if [[ "$selected_backup" == /opt/infoservice/backups/* ]] && [[ -f "$selected_backup" ]]; then
+  printf 'Будет восстановлен: %s\n' "$selected_backup"
+else
+  printf 'Разрешены только файлы из /opt/infoservice/backups/.\n' >&2
+  exit 1
+fi
+```
+
+Следующий этап намеренно ручной и разрушительный: он удаляет текущую базу
+`infoservice` целиком, включая всех пользователей, отчёты и credentials, а
+затем создаёт пустую базу. Никогда не добавляйте эту операцию в
+`scripts/deploy.sh`. Для продолжения оператор должен ввести точный token
+`RESTORE_INFOSERVICE`:
+
+```bash
+read -r -p "Введите RESTORE_INFOSERVICE для удаления текущей базы: " restore_confirmation
+if [[ "$restore_confirmation" != RESTORE_INFOSERVICE ]]; then
+  printf 'Восстановление отменено.\n'
+  exit 1
+fi
+compose exec -T postgres psql -v ON_ERROR_STOP=1 -U infoservice -d postgres -c 'DROP DATABASE IF EXISTS infoservice WITH (FORCE);' -c 'CREATE DATABASE infoservice OWNER infoservice;'
+```
+
+Только после пересоздания базы восстановите уже проверенный файл. Кавычки при
+перенаправлении сохраняют выбранный путь одним аргументом:
+
+```bash
+compose exec -T postgres psql -v ON_ERROR_STOP=1 -U infoservice -d infoservice < "$selected_backup"
+compose up -d --wait --wait-timeout 300
+compose ps
+exit
+```
