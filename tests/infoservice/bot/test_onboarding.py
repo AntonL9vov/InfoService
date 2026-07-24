@@ -14,7 +14,7 @@ from src.infoservice.settings import Settings
 
 
 def test_main_menu_exposes_the_required_callback_ids():
-    assert MAIN_MENU_CALLBACKS == ("reports", "llm", "settings", "help")
+    assert MAIN_MENU_CALLBACKS == ("reports", "report:create", "llm", "settings", "help")
 
 
 def test_onboarding_has_a_timezone_state():
@@ -90,6 +90,8 @@ def test_dispatcher_registers_user_middleware_on_message_and_callback_observers(
         assert len(middlewares) == 1
         assert isinstance(middlewares[0], PrivateUserMiddleware)
         assert middlewares[0]._session_factory is session_factory
+    router_names = [router.name for router in dispatcher.sub_routers]
+    assert router_names.index("sources") < router_names.index("source_wizard")
 
 
 @pytest.mark.asyncio

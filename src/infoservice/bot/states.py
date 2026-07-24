@@ -31,5 +31,9 @@ class EditSchedule(StatesGroup):
 
 
 class SourceForm(StatesGroup):
-    config = State()
+    primary_input = State()
+    value_review = State()
+    options = State()
+    field_input = State()
+    summary = State()
     delete_confirmation = State()
