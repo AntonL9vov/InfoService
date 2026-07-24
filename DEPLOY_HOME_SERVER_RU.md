@@ -230,7 +230,7 @@ ENV_FILE=.env.example docker compose config --quiet
 sudo useradd --create-home --shell /bin/bash infoservice-deploy
 sudo usermod -aG docker infoservice-deploy
 sudo install -d -m 0750 -o infoservice-deploy -g infoservice-deploy \
-  /etc/infoservice /opt/infoservice/backups /opt/actions-runner
+  /etc/infoservice /opt/infoservice /opt/infoservice/backups /opt/actions-runner
 sudo install -m 0600 -o infoservice-deploy -g infoservice-deploy \
   /dev/null /etc/infoservice/infoservice.env
 sudoedit /etc/infoservice/infoservice.env
@@ -238,6 +238,11 @@ sudoedit /etc/infoservice/infoservice.env
 
 Перенесите в этот файл значения из раздела 5. Не добавляйте production-секреты
 в GitHub Secrets: deploy читает их непосредственно на сервере.
+
+При каждом успешном deploy скрипт обновляет
+`/opt/infoservice/docker-compose.yml` атомарной копией Compose-файла из
+checkout. В этом operations-файле нет env-файла и production-секретов; он нужен
+только для ручных команд CI/CD вне checkout runner.
 
 ## 12. Установить self-hosted runner
 
@@ -310,20 +315,24 @@ docker compose --project-name infoservice \
 ```bash
 # Validate production configuration
 ENV_FILE=/etc/infoservice/infoservice.env \
-docker compose --project-name infoservice config --quiet
+docker compose --project-name infoservice \
+  --file /opt/infoservice/docker-compose.yml config --quiet
 
 # Show production status
 ENV_FILE=/etc/infoservice/infoservice.env \
-docker compose --project-name infoservice ps
+docker compose --project-name infoservice \
+  --file /opt/infoservice/docker-compose.yml ps
 
 # Show safe recent service logs
 ENV_FILE=/etc/infoservice/infoservice.env \
 docker compose --project-name infoservice \
+  --file /opt/infoservice/docker-compose.yml \
   logs --tail=200 migrate bot scheduler worker
 
 # Restart only the worker
 ENV_FILE=/etc/infoservice/infoservice.env \
-docker compose --project-name infoservice restart worker
+docker compose --project-name infoservice \
+  --file /opt/infoservice/docker-compose.yml restart worker
 ```
 
 ## 14. Диагностика и восстановление CI/CD

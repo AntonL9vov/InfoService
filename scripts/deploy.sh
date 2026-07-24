@@ -3,9 +3,11 @@ set -Eeuo pipefail
 
 env_file="${INFOSERVICE_ENV_FILE:-/etc/infoservice/infoservice.env}"
 backup_dir="${INFOSERVICE_BACKUP_DIR:-/opt/infoservice/backups}"
+operations_compose_file="${INFOSERVICE_OPERATIONS_COMPOSE_FILE:-/opt/infoservice/docker-compose.yml}"
 project_name="${INFOSERVICE_COMPOSE_PROJECT:-infoservice}"
 wait_timeout="${INFOSERVICE_WAIT_TIMEOUT:-300}"
 backup_path=""
+checkout_compose_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/docker-compose.yml"
 
 if [[ ! -r "$env_file" ]]; then
   printf 'Production env file is not readable: %s\n' "$env_file" >&2
@@ -59,6 +61,15 @@ if compose ps --status running --services | grep -Fxq postgres; then
   for stale_backup in "${backups[@]:14}"; do
     rm -- "$backup_dir/$stale_backup"
   done
+fi
+
+mkdir -p "$(dirname "$operations_compose_file")"
+operations_compose_tmp="$(mktemp "${operations_compose_file}.tmp.XXXXXX")"
+if cp -- "$checkout_compose_file" "$operations_compose_tmp"; then
+  mv -- "$operations_compose_tmp" "$operations_compose_file"
+else
+  rm -f -- "$operations_compose_tmp"
+  exit 1
 fi
 
 compose up -d --build --remove-orphans --wait --wait-timeout "$wait_timeout"

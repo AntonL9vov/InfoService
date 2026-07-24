@@ -50,6 +50,7 @@ def _run_deploy(
     bin_dir, log_path = _fake_docker(tmp_path)
     env_file = tmp_path / "infoservice.env"
     backup_dir = tmp_path / "backups"
+    operations_compose_file = tmp_path / "operations" / "docker-compose.yml"
     if create_env:
         env_file.write_text(
             "POSTGRES_USER=infoservice\\nPOSTGRES_DB=infoservice\\n",
@@ -63,6 +64,7 @@ def _run_deploy(
         "FAKE_UP_FAIL": "1" if up_fail else "0",
         "INFOSERVICE_ENV_FILE": str(env_file),
         "INFOSERVICE_BACKUP_DIR": str(backup_dir),
+        "INFOSERVICE_OPERATIONS_COMPOSE_FILE": str(operations_compose_file),
     }
     result = subprocess.run(
         ["bash", str(SCRIPT)],
@@ -73,6 +75,14 @@ def _run_deploy(
         check=False,
     )
     return result, log_path, backup_dir
+
+
+def test_deploy_copies_compose_file_to_server_operations_path(tmp_path):
+    result, _, _ = _run_deploy(tmp_path)
+
+    operations_compose_file = tmp_path / "operations" / "docker-compose.yml"
+    assert result.returncode == 0, result.stderr
+    assert operations_compose_file.read_text() == (ROOT / "docker-compose.yml").read_text()
 
 
 def test_deploy_stops_before_docker_when_env_file_is_missing(tmp_path):
@@ -115,6 +125,7 @@ def test_backup_failure_stops_before_compose_up(tmp_path):
     assert not list(backup_dir.glob("infoservice-*.sql"))
     assert "Database backup:" not in result.stdout
     assert " up " not in log_path.read_text()
+    assert not (tmp_path / "operations" / "docker-compose.yml").exists()
 
 
 def test_failed_start_prints_safe_diagnostics(tmp_path):

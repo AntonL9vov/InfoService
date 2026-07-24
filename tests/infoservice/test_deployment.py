@@ -79,3 +79,10 @@ def test_home_server_guide_documents_private_runner_and_recovery_contract():
         "Никогда не выполняйте `docker compose down -v`",
     ):
         assert fragment in guide
+
+
+def test_home_server_guide_documents_server_only_operations_compose_file():
+    guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+
+    assert "/opt/infoservice/docker-compose.yml" in guide
+    assert guide.count("--file /opt/infoservice/docker-compose.yml") == 4
