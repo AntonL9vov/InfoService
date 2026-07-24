@@ -112,6 +112,8 @@ def test_backup_failure_stops_before_compose_up(tmp_path):
 
     assert result.returncode == 23
     assert not list(backup_dir.glob("*.tmp"))
+    assert not list(backup_dir.glob("infoservice-*.sql"))
+    assert "Database backup:" not in result.stdout
     assert " up " not in log_path.read_text()
 
 

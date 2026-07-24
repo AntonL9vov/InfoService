@@ -41,10 +41,11 @@ mkdir -p "$backup_dir"
 
 if compose ps --status running --services | grep -Fxq postgres; then
   timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  backup_path="$backup_dir/infoservice-$timestamp.sql"
-  backup_tmp="$backup_path.tmp"
+  backup_file="$backup_dir/infoservice-$timestamp.sql"
+  backup_tmp="$backup_file.tmp"
   if compose exec -T postgres pg_dump -U infoservice infoservice >"$backup_tmp"; then
-    mv -- "$backup_tmp" "$backup_path"
+    mv -- "$backup_tmp" "$backup_file"
+    backup_path="$backup_file"
   else
     status=$?
     rm -- "$backup_tmp"
