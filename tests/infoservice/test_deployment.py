@@ -41,3 +41,23 @@ def test_operator_environment_template_contains_only_safe_placeholders():
     ):
         assert name in template
     assert "sk-" not in template
+
+
+def test_ci_workflow_gates_private_self_hosted_deploy_to_main():
+    workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text()
+
+    assert "workflow_dispatch:" in workflow
+    assert "permissions:\n  contents: read" in workflow
+    assert "needs: test" in workflow
+    assert "runs-on: [self-hosted, linux, x64, infoservice-production]" in workflow
+    assert "github.ref == 'refs/heads/main'" in workflow
+    assert "github.event_name == 'push'" in workflow
+    assert "github.event_name == 'workflow_dispatch'" in workflow
+    assert "group: infoservice-production" in workflow
+    assert "cancel-in-progress: false" in workflow
+    assert "persist-credentials: false" in workflow
+    assert "bash scripts/deploy.sh" in workflow
+    assert "uv sync --frozen --extra dev" in workflow
+    assert "uses: actions/checkout@v" not in workflow
+    assert "uses: actions/setup-python@v" not in workflow
+    assert "uses: astral-sh/setup-uv@v" not in workflow
