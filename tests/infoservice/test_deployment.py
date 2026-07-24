@@ -91,8 +91,46 @@ def test_home_server_guide_documents_private_runner_and_recovery_contract():
 
 def test_home_server_guide_documents_server_only_operations_compose_file():
     guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+    section_13 = guide.split("## 13. Автоматический и ручной деплой", 1)[1].split(
+        "## 14. Диагностика и восстановление CI/CD",
+        1,
+    )[0]
 
     assert "/opt/infoservice/docker-compose.yml" in guide
-    assert guide.count("--file /opt/infoservice/docker-compose.yml") == 4
+    assert section_13.count("--file /opt/infoservice/docker-compose.yml") == 4
     assert guide.count("sudo -iu infoservice-deploy bash -lc") >= 5
     assert guide.count("--env-file /etc/infoservice/infoservice.env") >= 5
+
+
+def test_home_server_guide_documents_safe_cicd_database_recovery():
+    guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+    section_14 = guide.split("## 14. Диагностика и восстановление CI/CD", 1)[1]
+
+    assert "заменяет процедуру восстановления из раздела 9" in section_14
+    assert "sudo -iu infoservice-deploy" in section_14
+    assert "compose()" in section_14
+    assert "docker compose --project-name infoservice" in section_14
+    assert "--env-file /etc/infoservice/infoservice.env" in section_14
+    assert "--file /opt/infoservice/docker-compose.yml" in section_14
+    assert "export ENV_FILE=/etc/infoservice/infoservice.env" in section_14
+    assert "compose stop bot scheduler worker" in section_14
+    assert "compose up -d postgres" in section_14
+    assert "compose ps" in section_14
+    assert (
+        "infoservice-$(date -u +%Y%m%dT%H%M%SZ)-pre-restore.sql"
+        in section_14
+    )
+    assert "RESTORE_INFOSERVICE" in section_14
+    assert "DROP DATABASE IF EXISTS infoservice WITH (FORCE);" in section_14
+    assert section_14.count("psql -v ON_ERROR_STOP=1") >= 2
+    assert 'read -r -p "Абсолютный путь к backup: "' in section_14
+    assert (
+        '[[ "$selected_backup_input" == /opt/infoservice/backups/* ]]'
+        in section_14
+    )
+    assert 'realpath -e -- "$selected_backup_input"' in section_14
+    assert '[[ "$selected_backup" == /opt/infoservice/backups/* ]]' in section_14
+    assert '< "$selected_backup"' in section_14
+    assert "compose up -d --wait --wait-timeout 300" in section_14
+    assert section_14.count("docker compose") == 2
+    assert "\nexit\n" in section_14

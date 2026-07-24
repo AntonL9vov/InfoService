@@ -398,6 +398,99 @@ sudo journalctl -u "$(systemctl list-units --type=service --all \
   | awk 'NR==1 {print $1}')" --since "30 minutes ago"
 ```
 
-Восстановление базы выполняйте только вручную по разделу 9. Автоматический
-rollback базы не используется. Никогда не выполняйте `docker compose down -v`,
-если хотите сохранить пользователей, отчёты и credentials.
+Для установки CI/CD этот раздел заменяет процедуру восстановления из раздела 9:
+здесь команды выполняются от `infoservice-deploy`, с production env-файлом и
+постоянным operations-файлом Compose. Автоматический rollback базы не
+используется. Никогда не выполняйте `docker compose down -v`, если хотите
+сохранить пользователей, отчёты и credentials.
+
+Откройте интерактивную оболочку deploy-пользователя и задайте единственный
+production-вызов Compose:
+
+```bash
+sudo -iu infoservice-deploy
+set -Eeuo pipefail
+export ENV_FILE=/etc/infoservice/infoservice.env
+compose() {
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml \
+    "$@"
+}
+
+compose stop bot scheduler worker
+compose up -d postgres
+compose ps
+```
+
+Убедитесь, что PostgreSQL 16 доступен, затем создайте safety dump. Если
+`pg_isready` или `pg_dump` завершается с ошибкой, не переходите к разрушительному
+этапу:
+
+```bash
+compose exec -T postgres pg_isready -U infoservice -d infoservice
+safety_backup="/opt/infoservice/backups/infoservice-$(date -u +%Y%m%dT%H%M%SZ)-pre-restore.sql"
+safety_backup_tmp="${safety_backup}.tmp"
+if compose exec -T postgres pg_dump -U infoservice infoservice > "$safety_backup_tmp"; then
+  test -s "$safety_backup_tmp"
+  mv -- "$safety_backup_tmp" "$safety_backup"
+else
+  status=$?
+  rm -f -- "$safety_backup_tmp"
+  exit "$status"
+fi
+test -s "$safety_backup"
+```
+
+Имя safety dump содержит UTC timestamp перед суффиксом
+`-pre-restore.sql`, соответствует маске `infoservice-*.sql` и участвует в
+обычном хранении 14 последних backup-файлов при следующем успешном deploy.
+
+Теперь введите абсолютный путь к выбранному SQL-файлу. `realpath` раскрывает
+символические ссылки и `..`; проверка после него не позволяет выбрать файл вне
+`/opt/infoservice/backups/`:
+
+```bash
+read -r -p "Абсолютный путь к backup: " selected_backup_input
+if [[ "$selected_backup_input" == /opt/infoservice/backups/* ]]; then
+  :
+else
+  printf 'Укажите абсолютный путь внутри /opt/infoservice/backups/.\n' >&2
+  exit 1
+fi
+if ! selected_backup="$(realpath -e -- "$selected_backup_input")"; then
+  printf 'Backup не найден.\n' >&2
+  exit 1
+fi
+if [[ "$selected_backup" == /opt/infoservice/backups/* ]] && [[ -f "$selected_backup" ]]; then
+  printf 'Будет восстановлен: %s\n' "$selected_backup"
+else
+  printf 'Разрешены только файлы из /opt/infoservice/backups/.\n' >&2
+  exit 1
+fi
+```
+
+Следующий этап намеренно ручной и разрушительный: он удаляет текущую базу
+`infoservice` целиком, включая всех пользователей, отчёты и credentials, а
+затем создаёт пустую базу. Никогда не добавляйте эту операцию в
+`scripts/deploy.sh`. Для продолжения оператор должен ввести точный token
+`RESTORE_INFOSERVICE`:
+
+```bash
+read -r -p "Введите RESTORE_INFOSERVICE для удаления текущей базы: " restore_confirmation
+if [[ "$restore_confirmation" != RESTORE_INFOSERVICE ]]; then
+  printf 'Восстановление отменено.\n'
+  exit 1
+fi
+compose exec -T postgres psql -v ON_ERROR_STOP=1 -U infoservice -d postgres -c 'DROP DATABASE IF EXISTS infoservice WITH (FORCE);' -c 'CREATE DATABASE infoservice OWNER infoservice;'
+```
+
+Только после пересоздания базы восстановите уже проверенный файл. Кавычки при
+перенаправлении сохраняют выбранный путь одним аргументом:
+
+```bash
+compose exec -T postgres psql -v ON_ERROR_STOP=1 -U infoservice -d infoservice < "$selected_backup"
+compose up -d --wait --wait-timeout 300
+compose ps
+exit
+```
