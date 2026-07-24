@@ -61,3 +61,21 @@ def test_ci_workflow_gates_private_self_hosted_deploy_to_main():
     assert "uses: actions/checkout@v" not in workflow
     assert "uses: actions/setup-python@v" not in workflow
     assert "uses: astral-sh/setup-uv@v" not in workflow
+
+
+def test_home_server_guide_documents_private_runner_and_recovery_contract():
+    guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+
+    for fragment in (
+        "/etc/infoservice/infoservice.env",
+        "/opt/infoservice/backups",
+        "infoservice-deploy",
+        "infoservice-production",
+        "actions-runner-linux-x64-2.336.0.tar.gz",
+        "sudo ./svc.sh install infoservice-deploy",
+        "workflow_dispatch",
+        "Run workflow",
+        "docker compose --project-name infoservice",
+        "Никогда не выполняйте `docker compose down -v`",
+    ):
+        assert fragment in guide

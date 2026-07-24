@@ -117,6 +117,9 @@ ENABLE_OPENBB=false
 
 Никогда не отправляйте `.env`, `APP_ENCRYPTION_KEY`, токен BotFather или резервную копию базы в GitHub/Telegram.
 
+Для CI/CD итоговый файл переносится в
+`/etc/infoservice/infoservice.env`; checkout runner не содержит `.env`.
+
 ## 6. Запустить сервис
 
 ```bash
@@ -218,8 +221,126 @@ ENV_FILE=.env.example docker compose config --quiet
 
 Не используйте `docker compose down -v`, если не хотите удалить PostgreSQL volume и все данные.
 
-## 11. GitHub CI/CD — позже
+## 11. Подготовить production-файлы для CI/CD
 
-Сейчас обновление вручную через `git pull` безопаснее и проще. Когда базовый запуск стабилен, можно поставить self-hosted GitHub Actions runner прямо на эту машину. Тогда push в `main` будет автоматически выполнять тесты, миграции и `docker compose up -d --build`, без публичного SSH-порта.
+До регистрации runner репозиторий должен быть приватным. На сервере создайте
+отдельного deploy-пользователя и постоянные каталоги:
 
-Перед включением автодеплоя обязательно оставьте рабочие резервные копии базы и ограничьте права runner-пользователя.
+```bash
+sudo useradd --create-home --shell /bin/bash infoservice-deploy
+sudo usermod -aG docker infoservice-deploy
+sudo install -d -m 0750 -o infoservice-deploy -g infoservice-deploy \
+  /etc/infoservice /opt/infoservice/backups /opt/actions-runner
+sudo install -m 0600 -o infoservice-deploy -g infoservice-deploy \
+  /dev/null /etc/infoservice/infoservice.env
+sudoedit /etc/infoservice/infoservice.env
+```
+
+Перенесите в этот файл значения из раздела 5. Не добавляйте production-секреты
+в GitHub Secrets: deploy читает их непосредственно на сервере.
+
+## 12. Установить self-hosted runner
+
+Скачайте и проверьте GitHub Actions Runner v2.336.0:
+
+```bash
+cd /opt/actions-runner
+sudo -u infoservice-deploy curl -fL \
+  -o actions-runner-linux-x64-2.336.0.tar.gz \
+  https://github.com/actions/runner/releases/download/v2.336.0/actions-runner-linux-x64-2.336.0.tar.gz
+echo "04cf0be1aff4c3ec3554466c39124ca250e3effd8873bb7e8d68535aa9505d5d  actions-runner-linux-x64-2.336.0.tar.gz" \
+  | sha256sum -c -
+sudo -u infoservice-deploy tar xzf actions-runner-linux-x64-2.336.0.tar.gz
+sudo ./bin/installdependencies.sh
+```
+
+В приватном репозитории откройте **Settings → Actions → Runners → New
+self-hosted runner** и скопируйте одноразовый registration token. Настройте
+runner от выделенного пользователя:
+
+```bash
+sudo -iu infoservice-deploy
+cd /opt/actions-runner
+read -rsp "Runner registration token: " RUNNER_REGISTRATION_TOKEN
+echo
+./config.sh \
+  --url https://github.com/AntonL9vov/InfoService \
+  --token "$RUNNER_REGISTRATION_TOKEN" \
+  --name infoservice-home \
+  --labels infoservice-production \
+  --unattended
+unset RUNNER_REGISTRATION_TOKEN
+exit
+```
+
+Установите runner как системную службу:
+
+```bash
+cd /opt/actions-runner
+sudo ./svc.sh install infoservice-deploy
+sudo ./svc.sh start
+sudo ./svc.sh status
+sudo systemctl enable --now docker
+```
+
+В GitHub runner должен отображаться как **Idle** с метками `self-hosted`,
+`linux`, `x64` и `infoservice-production`. Runner принимает задания через
+исходящий HTTPS-порт 443; открывать входящий SSH-порт для CI/CD не требуется.
+
+## 13. Автоматический и ручной деплой
+
+Push в `main` сначала выполняет тесты на GitHub-hosted runner. Только после их
+успеха deploy-job поступает на `infoservice-home`.
+
+Для ручного запуска откройте **Actions → tests → Run workflow**, выберите
+ветку `main` и нажмите **Run workflow**. Событие `workflow_dispatch` выполняет
+те же тесты и тот же deploy-скрипт.
+
+Во время deploy runner использует:
+
+```bash
+docker compose --project-name infoservice \
+  --env-file /etc/infoservice/infoservice.env \
+  up -d --build --remove-orphans --wait --wait-timeout 300
+```
+
+Перед обновлением работающей установки создаётся backup в
+`/opt/infoservice/backups`; сохраняются 14 последних дампов.
+
+```bash
+# Validate production configuration
+ENV_FILE=/etc/infoservice/infoservice.env \
+docker compose --project-name infoservice config --quiet
+
+# Show production status
+ENV_FILE=/etc/infoservice/infoservice.env \
+docker compose --project-name infoservice ps
+
+# Show safe recent service logs
+ENV_FILE=/etc/infoservice/infoservice.env \
+docker compose --project-name infoservice \
+  logs --tail=200 migrate bot scheduler worker
+
+# Restart only the worker
+ENV_FILE=/etc/infoservice/infoservice.env \
+docker compose --project-name infoservice restart worker
+```
+
+## 14. Диагностика и восстановление CI/CD
+
+При ошибке откройте deploy-job в GitHub Actions. Он выводит состояние Compose и
+последние 200 строк логов без содержимого env-файла.
+
+Проверить runner на сервере:
+
+```bash
+cd /opt/actions-runner
+sudo ./svc.sh status
+sudo journalctl -u "$(systemctl list-units --type=service --all \
+  'actions.runner.AntonL9vov-InfoService.*' --no-legend \
+  | awk 'NR==1 {print $1}')" --since "30 minutes ago"
+```
+
+Восстановление базы выполняйте только вручную по разделу 9. Автоматический
+rollback базы не используется. Никогда не выполняйте `docker compose down -v`,
+если хотите сохранить пользователей, отчёты и credentials.
