@@ -51,7 +51,7 @@ git --version
 ```bash
 sudo mkdir -p /opt/infoservice
 sudo chown "$USER":"$USER" /opt/infoservice
-git clone https://github.com/AntonL9vov/InfoService.git /opt/infoservice
+git clone https://github.com/AntonL9vov/InfoService-private.git /opt/infoservice
 cd /opt/infoservice
 ```
 
@@ -307,7 +307,7 @@ sudo -iu infoservice-deploy bash -lc '
   read -rsp "Runner registration token: " RUNNER_REGISTRATION_TOKEN
   echo
   ./config.sh \
-    --url https://github.com/AntonL9vov/InfoService \
+    --url https://github.com/AntonL9vov/InfoService-private \
     --token "$RUNNER_REGISTRATION_TOKEN" \
     --name infoservice-home \
     --labels infoservice-production \
