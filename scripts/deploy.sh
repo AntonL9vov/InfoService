@@ -41,7 +41,8 @@ trap finish EXIT
 compose config --quiet
 mkdir -p "$backup_dir"
 
-if compose ps --status running --services | grep -Fxq postgres; then
+running_services="$(compose ps --status running --services)"
+if grep -Fxq postgres <<<"$running_services"; then
   timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
   backup_file="$backup_dir/infoservice-$timestamp.sql"
   backup_tmp="$backup_file.tmp"

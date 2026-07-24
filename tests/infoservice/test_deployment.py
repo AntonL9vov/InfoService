@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -72,13 +73,20 @@ def test_home_server_guide_documents_private_runner_and_recovery_contract():
         "infoservice-deploy",
         "infoservice-production",
         "actions-runner-linux-x64-2.336.0.tar.gz",
-        "sudo ./svc.sh install infoservice-deploy",
+        "sudo /opt/actions-runner/svc.sh install infoservice-deploy",
+        "sudo -iu infoservice-deploy bash -lc",
         "workflow_dispatch",
         "Run workflow",
         "docker compose --project-name infoservice",
+        "--env-file /etc/infoservice/infoservice.env",
+        "psql -v ON_ERROR_STOP=1",
         "Никогда не выполняйте `docker compose down -v`",
     ):
         assert fragment in guide
+    assert re.search(
+        r"Не импортируйте дамп в базу с\s+существующими данными",
+        guide,
+    )
 
 
 def test_home_server_guide_documents_server_only_operations_compose_file():
@@ -86,3 +94,5 @@ def test_home_server_guide_documents_server_only_operations_compose_file():
 
     assert "/opt/infoservice/docker-compose.yml" in guide
     assert guide.count("--file /opt/infoservice/docker-compose.yml") == 4
+    assert guide.count("sudo -iu infoservice-deploy bash -lc") >= 5
+    assert guide.count("--env-file /etc/infoservice/infoservice.env") >= 5

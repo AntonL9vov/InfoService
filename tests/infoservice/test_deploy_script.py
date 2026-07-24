@@ -18,6 +18,9 @@ set -u
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "$*" in
   *" ps --status running --services")
+    if [[ "${FAKE_PS_FAIL:-0}" == "1" ]]; then
+      exit 29
+    fi
     printf '%s\\n' "${FAKE_RUNNING_SERVICES:-}"
     ;;
   *" exec -T postgres pg_dump -U infoservice infoservice")
@@ -44,6 +47,7 @@ def _run_deploy(
     *,
     create_env: bool = True,
     running_services: str = "",
+    ps_fail: bool = False,
     backup_fail: bool = False,
     up_fail: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
@@ -60,6 +64,7 @@ def _run_deploy(
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_DOCKER_LOG": str(log_path),
         "FAKE_RUNNING_SERVICES": running_services,
+        "FAKE_PS_FAIL": "1" if ps_fail else "0",
         "FAKE_BACKUP_FAIL": "1" if backup_fail else "0",
         "FAKE_UP_FAIL": "1" if up_fail else "0",
         "INFOSERVICE_ENV_FILE": str(env_file),
@@ -126,6 +131,16 @@ def test_backup_failure_stops_before_compose_up(tmp_path):
     assert "Database backup:" not in result.stdout
     assert " up " not in log_path.read_text()
     assert not (tmp_path / "operations" / "docker-compose.yml").exists()
+
+
+def test_running_services_probe_failure_stops_before_backup_and_compose_up(tmp_path):
+    result, log_path, backup_dir = _run_deploy(tmp_path, ps_fail=True)
+
+    assert result.returncode == 29
+    log = log_path.read_text()
+    assert "exec -T postgres pg_dump" not in log
+    assert " up " not in log
+    assert not list(backup_dir.glob("infoservice-*.sql"))
 
 
 def test_failed_start_prints_safe_diagnostics(tmp_path):

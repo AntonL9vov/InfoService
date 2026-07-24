@@ -192,12 +192,45 @@ docker compose exec -T postgres pg_dump -U infoservice infoservice > "backups/in
 
 Храните копии вне этой машины в зашифрованном месте. В резервной базе находятся зашифрованные пользовательские ключи; для их расшифровки всё равно нужен `APP_ENCRYPTION_KEY`.
 
-Восстановление делайте только при остановленных приложениях и с понятной целью:
+Перед восстановлением сначала проверьте состояние Compose. Если текущий
+PostgreSQL доступен, обязательно сделайте отдельный safety dump и убедитесь,
+что файл не пуст:
+
+```bash
+docker compose ps
+mkdir -p backups
+safety_backup="backups/infoservice-pre-restore-$(date -u +%Y%m%dT%H%M%SZ).sql"
+docker compose exec -T postgres pg_dump -U infoservice infoservice \
+  > "${safety_backup}.tmp" &&
+  mv -- "${safety_backup}.tmp" "$safety_backup"
+test -s "$safety_backup"
+```
+
+Если PostgreSQL недоступен, safety dump создать невозможно: зафиксируйте это до
+продолжения. Затем остановите приложения и запустите (или оставьте запущенным)
+только PostgreSQL:
 
 ```bash
 docker compose stop bot scheduler worker
-docker compose exec -T postgres psql -U infoservice -d infoservice < backups/имя-файла.sql
-docker compose up -d
+docker compose up -d --wait --wait-timeout 300 postgres
+docker compose ps
+```
+
+SQL-дамп не очищает существующую схему. **Не импортируйте дамп в базу с
+существующими данными:** перед следующей командой оператор должен осознанно
+пересоздать или полностью очистить целевую базу и убедиться, что выбрана именно
+она. Это руководство намеренно не автоматизирует разрушительную очистку, не
+удаляет Docker volume и не выполняет rollback.
+
+Восстановите дамп с немедленной остановкой при первой SQL-ошибке, затем
+дождитесь готовности всех сервисов и проверьте их состояние:
+
+```bash
+docker compose exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U infoservice -d infoservice \
+  < backups/имя-файла.sql
+docker compose up -d --wait --wait-timeout 300
+docker compose ps
 ```
 
 ## 10. Частые команды
@@ -239,24 +272,29 @@ sudoedit /etc/infoservice/infoservice.env
 Перенесите в этот файл значения из раздела 5. Не добавляйте production-секреты
 в GitHub Secrets: deploy читает их непосредственно на сервере.
 
-При каждом успешном deploy скрипт обновляет
-`/opt/infoservice/docker-compose.yml` атомарной копией Compose-файла из
-checkout. В этом operations-файле нет env-файла и production-секретов; он нужен
-только для ручных команд CI/CD вне checkout runner.
+Перед каждой попыткой запуска deployment, после обязательного backup уже
+работающей базы (если он требуется), скрипт атомарно обновляет
+`/opt/infoservice/docker-compose.yml` копией Compose-файла из checkout. Поэтому
+файл отражает конфигурацию последней попытки deployment, даже если последующий
+`docker compose up` завершился ошибкой. В этом operations-файле нет env-файла
+и production-секретов; он нужен только для ручных команд CI/CD вне checkout
+runner.
 
 ## 12. Установить self-hosted runner
 
 Скачайте и проверьте GitHub Actions Runner v2.336.0:
 
 ```bash
-cd /opt/actions-runner
-sudo -u infoservice-deploy curl -fL \
-  -o actions-runner-linux-x64-2.336.0.tar.gz \
-  https://github.com/actions/runner/releases/download/v2.336.0/actions-runner-linux-x64-2.336.0.tar.gz
-echo "04cf0be1aff4c3ec3554466c39124ca250e3effd8873bb7e8d68535aa9505d5d  actions-runner-linux-x64-2.336.0.tar.gz" \
-  | sha256sum -c -
-sudo -u infoservice-deploy tar xzf actions-runner-linux-x64-2.336.0.tar.gz
-sudo ./bin/installdependencies.sh
+sudo -iu infoservice-deploy bash -lc '
+  cd /opt/actions-runner
+  curl -fL \
+    -o actions-runner-linux-x64-2.336.0.tar.gz \
+    https://github.com/actions/runner/releases/download/v2.336.0/actions-runner-linux-x64-2.336.0.tar.gz
+  echo "04cf0be1aff4c3ec3554466c39124ca250e3effd8873bb7e8d68535aa9505d5d  actions-runner-linux-x64-2.336.0.tar.gz" \
+    | sha256sum -c -
+  tar xzf actions-runner-linux-x64-2.336.0.tar.gz
+'
+sudo /opt/actions-runner/bin/installdependencies.sh
 ```
 
 В приватном репозитории откройте **Settings → Actions → Runners → New
@@ -264,27 +302,26 @@ self-hosted runner** и скопируйте одноразовый registration
 runner от выделенного пользователя:
 
 ```bash
-sudo -iu infoservice-deploy
-cd /opt/actions-runner
-read -rsp "Runner registration token: " RUNNER_REGISTRATION_TOKEN
-echo
-./config.sh \
-  --url https://github.com/AntonL9vov/InfoService \
-  --token "$RUNNER_REGISTRATION_TOKEN" \
-  --name infoservice-home \
-  --labels infoservice-production \
-  --unattended
-unset RUNNER_REGISTRATION_TOKEN
-exit
+sudo -iu infoservice-deploy bash -lc '
+  cd /opt/actions-runner
+  read -rsp "Runner registration token: " RUNNER_REGISTRATION_TOKEN
+  echo
+  ./config.sh \
+    --url https://github.com/AntonL9vov/InfoService \
+    --token "$RUNNER_REGISTRATION_TOKEN" \
+    --name infoservice-home \
+    --labels infoservice-production \
+    --unattended
+  unset RUNNER_REGISTRATION_TOKEN
+'
 ```
 
 Установите runner как системную службу:
 
 ```bash
-cd /opt/actions-runner
-sudo ./svc.sh install infoservice-deploy
-sudo ./svc.sh start
-sudo ./svc.sh status
+sudo /opt/actions-runner/svc.sh install infoservice-deploy
+sudo /opt/actions-runner/svc.sh start
+sudo /opt/actions-runner/svc.sh status
 sudo systemctl enable --now docker
 ```
 
@@ -314,25 +351,37 @@ docker compose --project-name infoservice \
 
 ```bash
 # Validate production configuration
-ENV_FILE=/etc/infoservice/infoservice.env \
-docker compose --project-name infoservice \
-  --file /opt/infoservice/docker-compose.yml config --quiet
+sudo -iu infoservice-deploy bash -lc '
+  ENV_FILE=/etc/infoservice/infoservice.env \
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml config --quiet
+'
 
 # Show production status
-ENV_FILE=/etc/infoservice/infoservice.env \
-docker compose --project-name infoservice \
-  --file /opt/infoservice/docker-compose.yml ps
+sudo -iu infoservice-deploy bash -lc '
+  ENV_FILE=/etc/infoservice/infoservice.env \
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml ps
+'
 
 # Show safe recent service logs
-ENV_FILE=/etc/infoservice/infoservice.env \
-docker compose --project-name infoservice \
-  --file /opt/infoservice/docker-compose.yml \
-  logs --tail=200 migrate bot scheduler worker
+sudo -iu infoservice-deploy bash -lc '
+  ENV_FILE=/etc/infoservice/infoservice.env \
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml \
+    logs --tail=200 migrate bot scheduler worker
+'
 
 # Restart only the worker
-ENV_FILE=/etc/infoservice/infoservice.env \
-docker compose --project-name infoservice \
-  --file /opt/infoservice/docker-compose.yml restart worker
+sudo -iu infoservice-deploy bash -lc '
+  ENV_FILE=/etc/infoservice/infoservice.env \
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml restart worker
+'
 ```
 
 ## 14. Диагностика и восстановление CI/CD
@@ -343,8 +392,7 @@ docker compose --project-name infoservice \
 Проверить runner на сервере:
 
 ```bash
-cd /opt/actions-runner
-sudo ./svc.sh status
+sudo /opt/actions-runner/svc.sh status
 sudo journalctl -u "$(systemctl list-units --type=service --all \
   'actions.runner.AntonL9vov-InfoService.*' --no-legend \
   | awk 'NR==1 {print $1}')" --since "30 minutes ago"
