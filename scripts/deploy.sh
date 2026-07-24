@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+env_file="${INFOSERVICE_ENV_FILE:-/etc/infoservice/infoservice.env}"
+backup_dir="${INFOSERVICE_BACKUP_DIR:-/opt/infoservice/backups}"
+project_name="${INFOSERVICE_COMPOSE_PROJECT:-infoservice}"
+wait_timeout="${INFOSERVICE_WAIT_TIMEOUT:-300}"
+backup_path=""
+
+if [[ ! -r "$env_file" ]]; then
+  printf 'Production env file is not readable: %s\n' "$env_file" >&2
+  exit 1
+fi
+
+export ENV_FILE="$env_file"
+
+compose() {
+  docker compose \
+    --project-name "$project_name" \
+    --env-file "$env_file" \
+    "$@"
+}
+
+finish() {
+  local status=$?
+  trap - EXIT
+  if ((status != 0)); then
+    printf 'Deployment failed with exit code %d\n' "$status" >&2
+    compose ps || true
+    compose logs --no-color --tail 200 migrate bot scheduler worker || true
+  fi
+  if [[ -n "$backup_path" ]]; then
+    printf 'Database backup: %s\n' "$backup_path"
+  fi
+  exit "$status"
+}
+trap finish EXIT
+
+compose config --quiet
+mkdir -p "$backup_dir"
+
+if compose ps --status running --services | grep -Fxq postgres; then
+  timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  backup_path="$backup_dir/infoservice-$timestamp.sql"
+  backup_tmp="$backup_path.tmp"
+  if compose exec -T postgres pg_dump -U infoservice infoservice >"$backup_tmp"; then
+    mv -- "$backup_tmp" "$backup_path"
+  else
+    status=$?
+    rm -- "$backup_tmp"
+    exit "$status"
+  fi
+
+  mapfile -t backups < <(
+    find "$backup_dir" -maxdepth 1 -type f -name 'infoservice-*.sql' \
+      -printf '%f\n' | sort -r
+  )
+  for stale_backup in "${backups[@]:14}"; do
+    rm -- "$backup_dir/$stale_backup"
+  done
+fi
+
+compose up -d --build --remove-orphans --wait --wait-timeout "$wait_timeout"
+compose ps
