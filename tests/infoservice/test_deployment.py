@@ -134,3 +134,10 @@ def test_home_server_guide_documents_safe_cicd_database_recovery():
     assert "compose up -d --wait --wait-timeout 300" in section_14
     assert section_14.count("docker compose") == 2
     assert "\nexit\n" in section_14
+
+
+def test_home_server_guide_targets_the_private_operations_repository():
+    guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+
+    assert "https://github.com/AntonL9vov/InfoService-private.git" in guide
+    assert "--url https://github.com/AntonL9vov/InfoService-private" in guide
