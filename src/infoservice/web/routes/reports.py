@@ -18,8 +18,12 @@ router = APIRouter(prefix="/reports")
 def _schedule_spec(kind: str, value: str, timezone_name: str) -> ScheduleSpec:
     try:
         return ScheduleSpec(kind, value, timezone_name)
-    except ScheduleValidationError as exc:
-        field = "timezone" if str(exc).startswith("Unknown timezone:") else "schedule_value"
+    except ValueError as exc:
+        field = (
+            "schedule_value"
+            if isinstance(exc, ScheduleValidationError) and not str(exc).startswith("Unknown timezone:")
+            else "timezone"
+        )
         raise RequestValidationError(
             [
                 {

@@ -74,18 +74,18 @@ class ReportCreateRequest(BaseModel):
 
 
 class ReportUpdateRequest(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=255)
-    enabled: bool | None = None
-    language: Literal["ru", "en"] | None = None
-    lookback_hours: int | None = Field(default=None, ge=1)
-    ai_score_threshold: float | None = Field(default=None, ge=0, le=10)
-    max_items: int | None = Field(default=None, ge=1, le=30)
-    categories: list[str] | None = None
-    exclusions: list[str] | None = None
+    name: str = Field(default=None, min_length=1, max_length=255)
+    enabled: bool = None
+    language: Literal["ru", "en"] = None
+    lookback_hours: int = Field(default=None, ge=1)
+    ai_score_threshold: float = Field(default=None, ge=0, le=10)
+    max_items: int = Field(default=None, ge=1, le=30)
+    categories: list[str] = None
+    exclusions: list[str] = None
     custom_instruction: str | None = Field(default=None, max_length=2000)
-    schedule_kind: Literal["daily", "weekdays", "weekly", "cron"] | None = None
-    schedule_value: str | None = Field(default=None, min_length=1, max_length=128)
-    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    schedule_kind: Literal["daily", "weekdays", "weekly", "cron"] = None
+    schedule_value: str = Field(default=None, min_length=1, max_length=128)
+    timezone: str = Field(default=None, min_length=1, max_length=64)
 
     def to_domain(
         self,

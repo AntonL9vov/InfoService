@@ -172,6 +172,63 @@ async def test_invalid_schedule_patch_is_atomic(api_client, session: AsyncSessio
     assert fetched.json()["timezone"] == "Europe/Moscow"
 
 
+@pytest.mark.parametrize("timezone_name", ["/etc/passwd", "../UTC"])
+async def test_path_like_timezone_on_create_returns_safe_field_error(api_client, timezone_name):
+    """Letting ZoneInfo's path-key ValueError escape would turn malformed input into a 500."""
+    payload = valid_report_payload(name="Bad timezone")
+    payload["timezone"] = timezone_name
+
+    response = await api_client.post("/api/v1/reports", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["fields"] == {"timezone": "Некорректное значение"}
+    assert timezone_name not in response.text
+
+
+@pytest.mark.parametrize("timezone_name", ["/etc/passwd", "../UTC"])
+async def test_path_like_timezone_patch_is_atomic_and_redacted(api_client, report, timezone_name):
+    """A malformed timezone must neither leak its value nor persist sibling PATCH fields."""
+    path = f"/api/v1/reports/{report.id}"
+
+    response = await api_client.patch(
+        path,
+        json={"name": "Must not persist", "timezone": timezone_name},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["fields"] == {"timezone": "Некорректное значение"}
+    assert timezone_name not in response.text
+    fetched = await api_client.get(path)
+    assert fetched.json()["name"] == "AI digest"
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "name",
+        "enabled",
+        "language",
+        "lookback_hours",
+        "ai_score_threshold",
+        "max_items",
+        "categories",
+        "exclusions",
+        "schedule_kind",
+        "schedule_value",
+        "timezone",
+    ],
+)
+async def test_patch_rejects_null_for_non_nullable_fields(api_client, report, field):
+    """Treating explicit null as omission would silently accept an invalid PATCH contract."""
+    response = await api_client.patch(
+        f"/api/v1/reports/{report.id}",
+        json={field: None},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["fields"] == {field: "Некорректное значение"}
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
