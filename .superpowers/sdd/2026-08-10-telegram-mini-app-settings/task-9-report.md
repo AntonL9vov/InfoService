@@ -163,3 +163,87 @@ Context7 resolved and queried current primary documentation for:
 - Existing unavailable optional source families remain visible and can be
   disabled/deleted, but editing is intentionally withheld when bootstrap no
   longer supplies that family's form definition.
+
+## Controller fix round 1
+
+### Outcome
+
+- Made the `SourceEditor` and `SourceList` mounted guards compatible with
+  React Strict Mode's development setup-cleanup-setup cycle. Strict Mode tests
+  prove both owned-list loads and save responses are still adopted.
+- Locked the create-type selector while its editor is dirty, saving, in an
+  uncertain-create state, or while deletion is active. A lost create response
+  cannot remount the editor or issue a second POST through selector changes.
+- Reconciled uncertain creates with the canonical forms produced by the
+  backend validators: Telegram `@`, Reddit `r/` and `u/`, Google News language
+  and country casing, OpenBB symbol casing/deduplication, Twitter `@`, and
+  `HttpUrl` serialization for RSS. Candidate IDs that existed before the POST
+  remain excluded, so an unrelated identical source is not adopted.
+- Required a successful initial owned-source GET before creation is available.
+  Loading and failed states keep the add action disabled; retry success enables
+  it. Request IDs prevent stale list responses from being adopted.
+- Allowed blank optional numeric fields and omitted them from payloads so the
+  backend applies metadata defaults. Blank required numeric fields remain
+  invalid, and payloads never send `NaN` or `null` for the optional case.
+- Partitioned backend validation details into metadata field errors and
+  accessible form-level errors for `config`, `source_type`, `request`, and
+  root keys. An advanced field error opens `Расширенные настройки`; failed
+  drafts remain intact and the UI never renders the submitted request body.
+
+### TDD evidence
+
+Focused tests were written and observed failing before each implementation:
+
+- Strict Mode adoption: 2 failed, then 2 passed / 17 skipped.
+- Dirty/pending/uncertain type-selector lock: 1 failed, then 1 passed / 7
+  skipped.
+- Normalized Telegram, Reddit, Google News, OpenBB, and RSS reconciliation: 5
+  failed, then 5 passed / 12 skipped.
+- Initial-load and retry gating: 2 failed, then 2 passed / 8 skipped.
+- Optional/required blank numbers: the optional case failed while the required
+  case passed, then both passed / 17 skipped.
+- Form-level and advanced backend errors: 1 failed, then 1 passed / 19 skipped.
+
+The consolidated focused command then passed:
+
+```sh
+cd frontend && npm test -- --run src/features/sources/SourceEditor.test.tsx src/features/sources/SourceList.test.tsx
+```
+
+```text
+Test Files  2 passed (2)
+Tests       30 passed (30)
+```
+
+### Current documentation evidence
+
+Context7 was queried again for the controller round:
+
+- React `/react/react/v19.2.7`: Strict Mode runs an extra development-only
+  effect setup and cleanup cycle, so mounted refs are restored in effect setup.
+- Vitest `/vitest-dev/vitest/v4.1.6`: current async mock and assertion behavior.
+- Testing Library `/testing-library/testing-library-docs`: `reactStrictMode`
+  rendering and accessible role/label queries.
+
+### Final verification
+
+Commands, all exit 0:
+
+```sh
+cd frontend && npm test
+cd frontend && npm run typecheck
+cd frontend && npm run build
+git diff --check
+```
+
+```text
+Test Files  7 passed (7)
+Tests       87 passed (87)
+tsc -b --pretty false
+vite v8.2.1 building client environment for production...
+✓ 26 modules transformed.
+✓ built in 102ms
+```
+
+No new concerns were identified. Backend, credential, deploy, and E2E scope
+remains untouched.

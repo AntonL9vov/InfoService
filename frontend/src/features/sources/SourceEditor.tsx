@@ -11,6 +11,7 @@ import type {
 
 type SourceDraft = Record<string, DynamicFieldValue>;
 type FieldErrors = Record<string, string>;
+type FormError = { key: string; label: string; message: string };
 type NoticeAction = "save" | "reconcile-create";
 type Notice = { kind: "error" | "success"; text: string; action?: NoticeAction };
 
@@ -22,6 +23,7 @@ type SourceEditorProps = {
   onSaved: (source: SourceResponse) => void;
   onCancel?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
 };
 
 const EMPTY_SOURCE_IDS: readonly string[] = [];
@@ -102,7 +104,7 @@ function validationErrors(definition: SourceFormDefinition, draft: SourceDraft):
       errors[field.name] = "Заполните поле";
       continue;
     }
-    if (empty && field.input_type !== "number") continue;
+    if (empty) continue;
     if (field.input_type === "number") {
       const number = Number(text);
       if (!text || !Number.isFinite(number)) errors[field.name] = "Укажите число";
@@ -127,13 +129,75 @@ function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function canonicalConfigValue(sourceType: string, fieldName: string, value: unknown): unknown {
+  if (Array.isArray(value)) {
+    const normalized = value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => {
+        if (sourceType === "openbb" && fieldName === "symbols") return item.toUpperCase();
+        if (sourceType === "twitter" && fieldName === "users") return item.replace(/^@/, "");
+        return item;
+      });
+    return [...new Set(normalized)];
+  }
+  if (typeof value !== "string") return value;
+  const text = value.trim();
+  if (sourceType === "telegram" && fieldName === "channel") return text.replace(/^@/, "");
+  if (sourceType === "reddit" && fieldName === "subreddit") return text.replace(/^r\//, "");
+  if (sourceType === "reddit" && fieldName === "username") return text.replace(/^u\//, "");
+  if (sourceType === "google_news" && fieldName === "language") return text.toLowerCase();
+  if (sourceType === "google_news" && fieldName === "country") return text.toUpperCase();
+  if (sourceType === "rss" && fieldName === "url") {
+    try {
+      return new URL(text).toString();
+    } catch {
+      return text;
+    }
+  }
+  return text;
+}
+
 function responseMatches(response: SourceResponse, submitted: SourceWriteRequest): boolean {
   if (response.source_type !== submitted.source_type || response.enabled !== submitted.enabled) return false;
-  return Object.entries(submitted.config).every(([key, value]) => sameValue(response.config[key], value));
+  return Object.entries(submitted.config).every(([key, value]) => sameValue(
+    canonicalConfigValue(submitted.source_type, key, response.config[key]),
+    canonicalConfigValue(submitted.source_type, key, value),
+  ));
 }
 
 function messageFor(error: unknown): string {
   return error instanceof ApiError ? error.message : "Не удалось выполнить запрос.";
+}
+
+function partitionServerErrors(definition: SourceFormDefinition, fields: FieldErrors): {
+  fieldErrors: FieldErrors;
+  formErrors: FormError[];
+  hasAdvancedError: boolean;
+} {
+  const definitions = new Map(definition.fields.map((field) => [field.name, field]));
+  const fieldErrors: FieldErrors = {};
+  const formErrors: FormError[] = [];
+  const labels: Record<string, string> = {
+    config: "Настройки источника",
+    source_type: "Тип источника",
+    request: "Запрос",
+    root: "Форма",
+    __root__: "Форма",
+  };
+  let hasAdvancedError = false;
+  for (const [key, message] of Object.entries(fields)) {
+    const candidate = key.startsWith("config.") ? key.slice("config.".length) : key;
+    const field = definitions.get(candidate);
+    if (field) {
+      fieldErrors[field.name] = message;
+      if (field.advanced) hasAdvancedError = true;
+    } else {
+      formErrors.push({ key, label: labels[key] ?? "Ошибка формы", message });
+    }
+  }
+  return { fieldErrors, formErrors, hasAdvancedError };
 }
 
 export function SourceEditor({
@@ -144,6 +208,7 @@ export function SourceEditor({
   onSaved,
   onCancel,
   onDirtyChange,
+  onBusyChange,
 }: SourceEditorProps) {
   const idPrefix = useId();
   const [serverSource, setServerSource] = useState<SourceResponse | null>(source);
@@ -151,6 +216,7 @@ export function SourceEditor({
   const [snapshot, setSnapshot] = useState<SourceDraft>(() => draftFrom(definition, source));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [serverErrors, setServerErrors] = useState<FieldErrors>({});
+  const [formErrors, setFormErrors] = useState<FormError[]>([]);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -164,7 +230,10 @@ export function SourceEditor({
   const incomingFingerprint = JSON.stringify([definition, source, reportId]);
   const previousFingerprint = useRef(incomingFingerprint);
 
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     if (previousFingerprint.current === incomingFingerprint) return;
@@ -176,6 +245,7 @@ export function SourceEditor({
     setSnapshot(next);
     setAdvancedOpen(false);
     setServerErrors({});
+    setFormErrors([]);
     setTouched({});
     setAttempted(false);
     setNotice(null);
@@ -199,6 +269,10 @@ export function SourceEditor({
     onDirtyChange?.(changed);
   }, [changed, onDirtyChange]);
 
+  useEffect(() => {
+    onBusyChange?.(saving || createUncertain);
+  }, [createUncertain, onBusyChange, saving]);
+
   const update = useCallback((fieldName: string, value: DynamicFieldValue) => {
     setDraft((current) => ({ ...current, [fieldName]: value }));
     setTouched((current) => ({ ...current, [fieldName]: true }));
@@ -208,6 +282,7 @@ export function SourceEditor({
       delete next[fieldName];
       return next;
     });
+    setFormErrors([]);
     setNotice((current) => current?.action === "reconcile-create" ? current : null);
   }, []);
 
@@ -218,6 +293,7 @@ export function SourceEditor({
     setDraft(next);
     setSnapshot(next);
     setServerErrors({});
+    setFormErrors([]);
     setTouched({});
     setAttempted(false);
     setCreateUncertain(false);
@@ -255,6 +331,7 @@ export function SourceEditor({
     };
     setSaving(true);
     setServerErrors({});
+    setFormErrors([]);
     setNotice(null);
     try {
       const saved = await api.request<SourceResponse>(
@@ -265,7 +342,10 @@ export function SourceEditor({
     } catch (error) {
       if (!mounted.current || generation.current !== requestGeneration) return;
       if (error instanceof ApiError && error.status === 422 && error.fields) {
-        setServerErrors(error.fields);
+        const partitioned = partitionServerErrors(definition, error.fields);
+        setServerErrors(partitioned.fieldErrors);
+        setFormErrors(partitioned.formErrors);
+        if (partitioned.hasAdvancedError) setAdvancedOpen(true);
       }
       if (error instanceof ApiError && error.status === 0 && !serverSource) {
         uncertainPayload.current = payload;
@@ -343,6 +423,17 @@ export function SourceEditor({
         >
           {advancedOpen ? "Скрыть расширенные настройки" : "Расширенные настройки"}
         </button>
+      ) : null}
+
+      {formErrors.length > 0 ? (
+        <div aria-label="Ошибки формы источника" className="source-form-errors" role="alert">
+          <strong>Проверьте настройки источника</strong>
+          <ul>
+            {formErrors.map((error) => (
+              <li key={error.key}><span>{error.label}:</span> {error.message}</li>
+            ))}
+          </ul>
+        </div>
       ) : null}
 
       {notice ? (

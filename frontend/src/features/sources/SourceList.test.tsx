@@ -23,6 +23,15 @@ const rssDefinition: SourceFormDefinition = {
   ],
 };
 
+const hackerNewsDefinition: SourceFormDefinition = {
+  type: "hackernews",
+  label: "Hacker News",
+  stability: "stable",
+  fields: [
+    { name: "enabled", label: "Hacker News включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
+  ],
+};
+
 const rssSource: SourceResponse = {
   id: "source-1",
   report_id: "report-1",
@@ -106,6 +115,47 @@ describe("SourceList", () => {
     expect(mockRequest).toHaveBeenNthCalledWith(2, "/api/v1/reports/report-1/sources");
   });
 
+  it("disables creation until the initial owned list finishes loading", async () => {
+    let resolveLoad: ((sources: SourceResponse[]) => void) | undefined;
+    mockRequest.mockImplementationOnce(() => new Promise((resolve) => { resolveLoad = resolve; }));
+    render(<SourceList reportId="report-1" definitions={[rssDefinition]} />);
+
+    const add = screen.getByRole("button", { name: "Добавить источник" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    fireEvent.click(add);
+    expect(screen.queryByLabelText("Тип источника")).toBeNull();
+
+    resolveLoad?.([]);
+    await waitFor(() => expect(add.disabled).toBe(false));
+  });
+
+  it("keeps creation unavailable after load failure until retry succeeds", async () => {
+    mockRequest
+      .mockRejectedValueOnce(new ApiError(503, "unavailable", "Сервис недоступен"))
+      .mockResolvedValueOnce([]);
+    render(<SourceList reportId="report-1" definitions={[rssDefinition]} />);
+
+    expect(await screen.findByText("Сервис недоступен")).not.toBeNull();
+    const add = screen.getByRole("button", { name: "Добавить источник" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    fireEvent.click(add);
+    expect(screen.queryByLabelText("Тип источника")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(add.disabled).toBe(false));
+  });
+
+  it("adopts the owned list under React StrictMode", async () => {
+    mockRequest.mockResolvedValue([rssSource]);
+
+    render(
+      <SourceList reportId="report-1" definitions={[rssDefinition]} />,
+      { reactStrictMode: true },
+    );
+
+    expect(await screen.findByText("Python")).not.toBeNull();
+  });
+
   it("creates and edits sources with the shared metadata editor", async () => {
     const created = { ...rssSource, id: "source-2", display_name: "Новости" };
     const edited = { ...created, display_name: "Новости недели", config: { ...created.config, name: "Новости недели" } };
@@ -124,6 +174,40 @@ describe("SourceList", () => {
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 
     expect(await screen.findByText("Новости недели")).not.toBeNull();
+  });
+
+  it("locks source type across dirty, pending, and uncertain create states", async () => {
+    let rejectCreate: ((error: unknown) => void) | undefined;
+    mockRequest
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectCreate = reject; }))
+      .mockResolvedValueOnce([]);
+    render(
+      <SourceList
+        reportId="report-1"
+        definitions={[rssDefinition, hackerNewsDefinition]}
+        initialSources={[]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Добавить источник" }));
+    const selector = screen.getByLabelText("Тип источника") as HTMLSelectElement;
+    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Python" } });
+    fireEvent.change(screen.getByLabelText("URL"), { target: { value: "https://example.com/feed" } });
+
+    expect(selector.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(selector.disabled).toBe(true);
+    fireEvent.change(selector, { target: { value: "hackernews" } });
+    expect(selector.value).toBe("rss");
+    expect(screen.getByLabelText("Название")).not.toBeNull();
+
+    rejectCreate?.(new ApiError(0, "network_error", "Не удалось выполнить запрос."));
+    expect(await screen.findByText(/Создание могло завершиться/)).not.toBeNull();
+    expect(selector.disabled).toBe(true);
+    fireEvent.change(selector, { target: { value: "hackernews" } });
+
+    expect(selector.value).toBe("rss");
+    expect(screen.getByLabelText("Название")).not.toBeNull();
+    expect(mockRequest.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toHaveLength(1);
   });
 
   it("keeps the source after failed deletion and requires a new confirmation to retry", async () => {

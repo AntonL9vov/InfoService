@@ -32,11 +32,13 @@ function payloadForToggle(source: SourceResponse): SourceWriteRequest {
 export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialSources }: SourceListProps) {
   const [sources, setSources] = useState<SourceResponse[]>(initialSources ?? []);
   const [loading, setLoading] = useState(initialSources === undefined);
+  const [listReady, setListReady] = useState(initialSources !== undefined);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [createType, setCreateType] = useState(definitions[0]?.type ?? "");
   const [editorDirty, setEditorDirty] = useState(false);
+  const [editorBusy, setEditorBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<SourceResponse | null>(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
@@ -47,17 +49,27 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
   const mounted = useRef(true);
   const incomingReportId = useRef(reportId);
 
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const load = useCallback(async () => {
     const currentRequest = ++requestId.current;
     setLoading(true);
+    setListReady(false);
     setLoadError(null);
     try {
       const listed = await api.request<SourceResponse[]>(`/api/v1/reports/${reportId}/sources`);
-      if (mounted.current && requestId.current === currentRequest) setSources(listed);
+      if (mounted.current && requestId.current === currentRequest) {
+        setSources(listed);
+        setListReady(true);
+      }
     } catch (error) {
-      if (mounted.current && requestId.current === currentRequest) setLoadError(messageFor(error));
+      if (mounted.current && requestId.current === currentRequest) {
+        setListReady(false);
+        setLoadError(messageFor(error));
+      }
     } finally {
       if (mounted.current && requestId.current === currentRequest) setLoading(false);
     }
@@ -69,6 +81,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
       requestId.current += 1;
       editorEpoch.current += 1;
       setSources(initialSources ?? []);
+      setListReady(initialSources !== undefined);
       setEditor(null);
       setNotice(null);
       setLoadError(null);
@@ -170,10 +183,12 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
   }, [confirmDelete, deleting, reconcileList]);
 
   const openCreate = () => {
+    if (!listReady || loading || loadError || deleting) return;
     editorEpoch.current += 1;
     setCreateType(definitions[0]?.type ?? "");
     setEditor({ kind: "create" });
     setEditorDirty(false);
+    setEditorBusy(false);
     setNotice(null);
   };
 
@@ -181,6 +196,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
     editorEpoch.current += 1;
     setEditor({ kind: "edit", sourceId });
     setEditorDirty(false);
+    setEditorBusy(false);
     setNotice(null);
   };
 
@@ -207,7 +223,14 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
           <h2 id="sources-section">Источники</h2>
         </div>
         {definitions.length > 0 && !editor ? (
-          <button className="button button--primary" type="button" onClick={openCreate}>Добавить источник</button>
+          <button
+            className="button button--primary"
+            disabled={!listReady || loading || Boolean(loadError) || deleting}
+            type="button"
+            onClick={openCreate}
+          >
+            Добавить источник
+          </button>
         ) : null}
       </div>
 
@@ -270,7 +293,17 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
       {editor?.kind === "create" && definitions.length > 0 ? (
         <div className="field source-type-select">
           <label htmlFor="source-create-type">Тип источника</label>
-          <select id="source-create-type" value={createType} onChange={(event) => { editorEpoch.current += 1; setCreateType(event.currentTarget.value); setEditorDirty(false); }}>
+          <select
+            id="source-create-type"
+            disabled={editorDirty || editorBusy || deleting}
+            value={createType}
+            onChange={(event) => {
+              if (editorDirty || editorBusy || deleting) return;
+              editorEpoch.current += 1;
+              setCreateType(event.currentTarget.value);
+              setEditorDirty(false);
+            }}
+          >
             {definitions.map((definition) => <option key={definition.type} value={definition.type}>{definition.label}</option>)}
           </select>
         </div>
@@ -283,6 +316,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
           reportId={reportId}
           source={activeSource}
           knownSourceIds={sources.map((item) => item.id)}
+          onBusyChange={setEditorBusy}
           onDirtyChange={setEditorDirty}
           onCancel={closeEditor}
           onSaved={(saved) => {
@@ -294,6 +328,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
             editorEpoch.current += 1;
             setEditor(null);
             setEditorDirty(false);
+            setEditorBusy(false);
           }}
         />
       ) : editor?.kind === "edit" ? (
@@ -330,6 +365,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
           onConfirm={() => {
             setConfirmCancel(false);
             setEditorDirty(false);
+            setEditorBusy(false);
             editorEpoch.current += 1;
             setEditor(null);
           }}

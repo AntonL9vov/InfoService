@@ -62,6 +62,49 @@ const twitterDefinition: SourceFormDefinition = {
   ],
 };
 
+const telegramDefinition: SourceFormDefinition = {
+  type: "telegram",
+  label: "Telegram",
+  stability: "stable",
+  fields: [
+    { name: "channel", label: "Канал", input_type: "text", required: true, advanced: false, default: null, constraints: {}, options: [] },
+    { name: "enabled", label: "Telegram включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
+  ],
+};
+
+const redditDefinition: SourceFormDefinition = {
+  type: "reddit",
+  label: "Reddit",
+  stability: "beta",
+  fields: [
+    { name: "subreddit", label: "Сабреддит", input_type: "text", required: false, advanced: false, default: null, constraints: {}, options: [] },
+    { name: "enabled", label: "Reddit включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
+  ],
+};
+
+const googleNewsDefinition: SourceFormDefinition = {
+  type: "google_news",
+  label: "Google Новости",
+  stability: "beta",
+  fields: [
+    { name: "query", label: "Запрос", input_type: "text", required: true, advanced: false, default: null, constraints: {}, options: [] },
+    { name: "enabled", label: "Google включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
+    { name: "language", label: "Язык", input_type: "text", required: false, advanced: false, default: "en", constraints: {}, options: [] },
+    { name: "country", label: "Страна", input_type: "text", required: false, advanced: false, default: "US", constraints: {}, options: [] },
+  ],
+};
+
+const openBBDefinition: SourceFormDefinition = {
+  type: "openbb",
+  label: "OpenBB",
+  stability: "optional",
+  fields: [
+    { name: "name", label: "Список", input_type: "text", required: true, advanced: false, default: null, constraints: {}, options: [] },
+    { name: "symbols", label: "Тикеры", input_type: "string_list", required: true, advanced: false, default: [], constraints: {}, options: [] },
+    { name: "enabled", label: "OpenBB включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
+  ],
+};
+
 const rssSource: SourceResponse = {
   id: "source-1",
   report_id: "report-1",
@@ -134,6 +177,50 @@ describe("SourceEditor", () => {
     });
   });
 
+  it("omits a blank optional number so backend metadata defaults apply", async () => {
+    const saved: SourceResponse = {
+      id: "source-twitter",
+      report_id: "report-1",
+      source_type: "twitter",
+      display_name: "@alice",
+      enabled: true,
+      config: { users: ["alice"], enabled: true, mode: "apify", fetch_limit: 10 },
+    };
+    mockRequest.mockResolvedValueOnce(saved);
+    render(<SourceEditor definition={twitterDefinition} reportId="report-1" onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Пользователи"), { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("Количество"), { target: { value: "" } });
+
+    expect(screen.queryByText("Укажите число")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => {
+      const body = JSON.parse(String((mockRequest.mock.calls[0]?.[1] as RequestInit).body));
+      expect(body.config).not.toHaveProperty("fetch_limit");
+      expect(JSON.stringify(body)).not.toContain("NaN");
+      expect(JSON.stringify(body)).not.toContain("null");
+    });
+  });
+
+  it("keeps a blank required number invalid", () => {
+    const requiredNumber: SourceFormDefinition = {
+      type: "required-number",
+      label: "Required number",
+      stability: "stable",
+      fields: [
+        { name: "limit", label: "Обязательное число", input_type: "number", required: true, advanced: false, default: 5, constraints: { min: 1 }, options: [] },
+        { name: "enabled", label: "Включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
+      ],
+    };
+    render(<SourceEditor definition={requiredNumber} reportId="report-1" onSaved={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText("Обязательное число"), { target: { value: "" } });
+
+    expect(screen.getByText("Заполните поле")).not.toBeNull();
+    expect((screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
   it("keeps values and renders backend field errors after a failed save", async () => {
     mockRequest.mockRejectedValueOnce(
       new ApiError(422, "validation_error", "Проверьте поля", { url: "Недоступный URL" }),
@@ -146,6 +233,32 @@ describe("SourceEditor", () => {
     expect(await screen.findByText("Недоступный URL")).not.toBeNull();
     expect((screen.getByLabelText("URL") as HTMLInputElement).value).toBe("http://127.0.0.1/feed");
     expect(screen.getByRole("button", { name: "Повторить" })).not.toBeNull();
+  });
+
+  it("maps nested advanced errors and exposes form-level backend detail without echoing the draft", async () => {
+    mockRequest.mockRejectedValueOnce(
+      new ApiError(422, "validation_error", "Проверьте поля", {
+        "config.category": "Категория недоступна",
+        config: "Конфигурация отклонена",
+        source_type: "Тип источника недоступен",
+        request: "Запрос отклонён",
+        root: "Форма отклонена",
+      }),
+    );
+    render(<SourceEditor definition={rssDefinition} reportId="report-1" onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Private" } });
+    fireEvent.change(screen.getByLabelText("URL"), { target: { value: "https://user:submitted-secret@example.com/feed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    expect(await screen.findByText("Категория недоступна")).not.toBeNull();
+    expect(screen.getByLabelText("Категория")).not.toBeNull();
+    const details = screen.getByRole("alert", { name: "Ошибки формы источника" });
+    expect(details.textContent).toContain("Конфигурация отклонена");
+    expect(details.textContent).toContain("Тип источника недоступен");
+    expect(details.textContent).toContain("Запрос отклонён");
+    expect(details.textContent).toContain("Форма отклонена");
+    expect(details.textContent).not.toContain("submitted-secret");
+    expect(screen.getByRole("button", { name: "Скрыть расширенные настройки" })).not.toBeNull();
   });
 
   it("edits through the source endpoint without sending client-controlled relationships", async () => {
@@ -176,6 +289,26 @@ describe("SourceEditor", () => {
       expect(body).not.toHaveProperty("display_name");
       expect(body).not.toHaveProperty("owner");
     });
+  });
+
+  it("adopts a saved response under React StrictMode", async () => {
+    const saved = {
+      ...rssSource,
+      display_name: "Strict Python",
+      config: { ...rssSource.config, name: "Strict Python" },
+    };
+    const onSaved = vi.fn();
+    mockRequest.mockResolvedValueOnce(saved);
+    render(
+      <SourceEditor definition={rssDefinition} reportId="report-1" source={rssSource} onSaved={onSaved} />,
+      { reactStrictMode: true },
+    );
+
+    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Strict Python" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    expect(await screen.findByText("Сохранено")).not.toBeNull();
+    expect(onSaved).toHaveBeenCalledWith(saved);
   });
 
   it("pins source_type to the existing source during update", async () => {
@@ -246,5 +379,73 @@ describe("SourceEditor", () => {
     expect(mockRequest.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toHaveLength(1);
     expect(mockRequest).toHaveBeenNthCalledWith(2, "/api/v1/reports/report-1/sources");
     expect(mockRequest).toHaveBeenNthCalledWith(3, "/api/v1/reports/report-1/sources");
+  });
+
+  it.each([
+    {
+      name: "Telegram username",
+      definition: telegramDefinition,
+      inputs: [["Канал", "@python_news"]],
+      displayName: "python_news",
+      config: { channel: "python_news", enabled: true },
+    },
+    {
+      name: "Reddit prefix",
+      definition: redditDefinition,
+      inputs: [["Сабреддит", "r/python"]],
+      displayName: "r/python",
+      config: { subreddit: "python", enabled: true },
+    },
+    {
+      name: "Google locale case",
+      definition: googleNewsDefinition,
+      inputs: [["Запрос", "AI"], ["Язык", "EN"], ["Страна", "us"]],
+      displayName: "AI",
+      config: { query: "AI", enabled: true, language: "en", country: "US" },
+    },
+    {
+      name: "OpenBB ticker case",
+      definition: openBBDefinition,
+      inputs: [["Список", "Tech"], ["Тикеры", "nvda, MSFT, nvda"]],
+      displayName: "Tech",
+      config: { name: "Tech", symbols: ["NVDA", "MSFT"], enabled: true },
+    },
+    {
+      name: "RSS HttpUrl",
+      definition: rssDefinition,
+      inputs: [["Название", "Python"], ["URL", "HTTPS://EXAMPLE.COM"]],
+      displayName: "Python",
+      config: { name: "Python", url: "https://example.com/", enabled: true },
+    },
+  ])("reconciles backend-normalized $name without adopting a known duplicate", async ({ definition, inputs, displayName, config }) => {
+    const known: SourceResponse = {
+      id: "source-known",
+      report_id: "report-1",
+      source_type: definition.type,
+      display_name: displayName,
+      enabled: true,
+      config,
+    };
+    const created = { ...known, id: `source-new-${definition.type}` };
+    const onSaved = vi.fn();
+    mockRequest
+      .mockRejectedValueOnce(new ApiError(0, "network_error", "Не удалось выполнить запрос."))
+      .mockResolvedValueOnce([known, created]);
+    render(
+      <SourceEditor
+        definition={definition}
+        reportId="report-1"
+        knownSourceIds={[known.id]}
+        onSaved={onSaved}
+      />,
+    );
+    for (const [label, value] of inputs) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(created));
+    expect(onSaved).not.toHaveBeenCalledWith(known);
+    expect(mockRequest.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toHaveLength(1);
   });
 });
