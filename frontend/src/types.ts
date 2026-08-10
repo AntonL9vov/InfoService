@@ -6,6 +6,46 @@ export type ApiErrorPayload = {
   fields?: ApiErrorFields;
 };
 
+export type SourceInputType = "text" | "url" | "number" | "toggle" | "select" | "string_list";
+
+export type SourceFieldOption = {
+  value: string;
+  label: string;
+};
+
+export type SourceFieldDefinition = {
+  name: string;
+  label: string;
+  input_type: SourceInputType;
+  required: boolean;
+  advanced: boolean;
+  default: unknown;
+  constraints: Record<string, number>;
+  options: SourceFieldOption[];
+};
+
+export type SourceFormDefinition = {
+  type: string;
+  label: string;
+  stability: string;
+  fields: SourceFieldDefinition[];
+};
+
+export type SourceResponse = {
+  id: string;
+  report_id: string;
+  source_type: string;
+  display_name: string;
+  enabled: boolean;
+  config: Record<string, unknown>;
+};
+
+export type SourceWriteRequest = {
+  source_type: string;
+  enabled: boolean;
+  config: Record<string, unknown>;
+};
+
 export type TelegramThemeParams = Record<string, string | undefined>;
 
 export type TelegramWebApp = {

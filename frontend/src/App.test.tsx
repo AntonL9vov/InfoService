@@ -105,6 +105,38 @@ describe("App dashboard and navigation", () => {
     expect(mockRequest).toHaveBeenNthCalledWith(2, "/api/v1/reports/report-1");
   });
 
+  it("passes bootstrap source metadata into the active report source manager", async () => {
+    const sourceForm = {
+      type: "rss",
+      label: "RSS",
+      stability: "stable",
+      fields: [
+        { name: "name", label: "Название источника", input_type: "text", required: true, advanced: false, default: null, constraints: {}, options: [] },
+        { name: "url", label: "Адрес RSS-ленты", input_type: "url", required: true, advanced: false, default: null, constraints: {}, options: [] },
+        { name: "enabled", label: "Источник включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
+      ],
+    };
+    const source = {
+      id: "source-1",
+      report_id: "report-1",
+      source_type: "rss",
+      display_name: "Python",
+      enabled: true,
+      config: { name: "Python", url: "https://example.com/feed", enabled: true },
+    };
+    mockRequest
+      .mockResolvedValueOnce({ ...bootstrap, source_forms: [sourceForm] })
+      .mockResolvedValueOnce(report)
+      .mockResolvedValueOnce([source]);
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /AI daily/ }));
+
+    expect(await screen.findByRole("heading", { name: "Источники" })).not.toBeNull();
+    expect(await screen.findByText("Python")).not.toBeNull();
+    expect(mockRequest).toHaveBeenNthCalledWith(3, "/api/v1/reports/report-1/sources");
+  });
+
   it("uses Telegram BackButton to return to dashboard", async () => {
     mockRequest.mockResolvedValueOnce(bootstrap).mockResolvedValueOnce(report);
     render(<App />);

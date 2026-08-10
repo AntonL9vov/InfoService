@@ -4,6 +4,8 @@ import { ApiError, api } from "../../api";
 import { ConfirmSheet } from "../../components/ConfirmSheet";
 import { FieldError } from "../../components/FieldError";
 import { telegram } from "../../telegram";
+import type { SourceFormDefinition } from "../../types";
+import { SourceList } from "../sources/SourceList";
 
 export type ScheduleKind = "daily" | "weekdays" | "weekly" | "cron";
 
@@ -34,6 +36,7 @@ type ReportEditorProps = {
   report: ReportResponse | null;
   defaults?: ReportDefaults;
   scheduleKinds?: ScheduleKind[];
+  sourceForms?: readonly SourceFormDefinition[];
   knownReportIds?: readonly string[];
   onSaved: (report: ReportResponse) => void;
   onDeleted?: (reportId: string) => void;
@@ -56,6 +59,7 @@ type MainButtonLike = {
 
 const DEFAULT_SCHEDULE_KINDS: ScheduleKind[] = ["daily", "weekdays", "weekly", "cron"];
 const EMPTY_REPORT_IDS: readonly string[] = [];
+const EMPTY_SOURCE_FORMS: readonly SourceFormDefinition[] = [];
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const WEEKLY_PATTERN = /^(?:mon|tue|wed|thu|fri|sat|sun) (?:[01]\d|2[0-3]):[0-5]\d$/;
 const CRON_RANGES = [
@@ -257,6 +261,7 @@ export function ReportEditor({
   report,
   defaults,
   scheduleKinds = DEFAULT_SCHEDULE_KINDS,
+  sourceForms = EMPTY_SOURCE_FORMS,
   knownReportIds = EMPTY_REPORT_IDS,
   onSaved,
   onDeleted,
@@ -515,7 +520,8 @@ export function ReportEditor({
   };
 
   return (
-    <form className="report-editor" onSubmit={(event) => { event.preventDefault(); void save(); }} noValidate>
+    <>
+      <form className="report-editor" onSubmit={(event) => { event.preventDefault(); void save(); }} noValidate>
       <section className="form-section" aria-labelledby="general-section">
         <div className="section-heading">
           <span className="section-kicker">01</span>
@@ -717,6 +723,8 @@ export function ReportEditor({
           onConfirm={() => void remove()}
         />
       ) : null}
-    </form>
+      </form>
+      {serverReport && sourceForms.length > 0 ? <SourceList key={serverReport.id} reportId={serverReport.id} definitions={sourceForms} /> : null}
+    </>
   );
 }

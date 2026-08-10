@@ -9,6 +9,7 @@ import {
   type ScheduleKind,
 } from "./features/reports/ReportEditor";
 import { telegram } from "./telegram";
+import type { SourceFormDefinition } from "./types";
 
 export type ReportSummary = {
   id: string;
@@ -25,7 +26,7 @@ type BootstrapResponse = {
     timezone: string;
   };
   reports: ReportSummary[];
-  source_forms: unknown[];
+  source_forms: SourceFormDefinition[];
   schedule_kinds: ScheduleKind[];
   deepseek: {
     present: boolean;
@@ -193,6 +194,7 @@ export function App() {
           }}
           knownReportIds={bootstrap.reports.map((item) => item.id)}
           scheduleKinds={bootstrap.schedule_kinds}
+          sourceForms={bootstrap.source_forms}
           onSaved={(saved) => {
             if (navigationEpoch.current === editorEpoch) handleSaved(saved);
           }}
@@ -224,6 +226,7 @@ export function App() {
               timezone: bootstrap.user.timezone,
             }}
             scheduleKinds={bootstrap.schedule_kinds}
+            sourceForms={bootstrap.source_forms}
             onSaved={(saved) => {
               if (navigationEpoch.current === editorEpoch) handleSaved(saved);
             }}
