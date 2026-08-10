@@ -22,6 +22,23 @@ def test_cipher_masks_and_redacts_a_key(cipher):
 
 
 @pytest.mark.parametrize(
+    ("secret", "expected"),
+    (
+        ("abcd", "…"),
+        ("abcde", "…"),
+        ("abcdef", "…"),
+        ("abcdefg", "…"),
+        ("abcdefgh", "abc…efgh"),
+    ),
+)
+def test_cipher_mask_never_reveals_every_character_at_the_cutoff(
+    cipher, secret, expected
+):
+    assert cipher.mask(secret) == expected
+    assert secret not in expected
+
+
+@pytest.mark.parametrize(
     "secret",
     (
         "sk-secret-value",

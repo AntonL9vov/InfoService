@@ -79,6 +79,28 @@ async def test_put_verifies_encrypts_and_never_returns_plaintext(
     }
 
 
+async def test_put_short_key_returns_only_non_secret_mask(
+    api_client, session, user, verifier
+):
+    plaintext = "abcde"
+
+    response = await api_client.put(
+        "/api/v1/credentials/deepseek", json={"key": plaintext}
+    )
+    stored = await session.scalar(
+        select(LLMCredential).where(
+            LLMCredential.user_id == user.id,
+            LLMCredential.provider == "deepseek",
+        )
+    )
+
+    assert response.status_code == 200
+    assert plaintext not in response.text
+    assert response.json()["key_mask"] == "…"
+    assert stored is not None
+    assert stored.key_mask == "…"
+
+
 async def test_put_resets_replaced_credential_status_and_enables_owned_reports_only(
     api_client, session, user, second_user, stored_credential, verifier
 ):

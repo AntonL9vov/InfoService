@@ -57,7 +57,7 @@ class CredentialCipher:
 
     @staticmethod
     def mask(value: str) -> str:
-        if len(value) <= 4:
+        if len(value) <= 7:
             return "…"
         return f"{value[:3]}…{value[-4:]}"
 
