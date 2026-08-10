@@ -1,0 +1,576 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { ApiError, api } from "../../api";
+import { ConfirmSheet } from "../../components/ConfirmSheet";
+import { FieldError } from "../../components/FieldError";
+import { telegram } from "../../telegram";
+
+export type ScheduleKind = "daily" | "weekdays" | "weekly" | "cron";
+
+export type ReportDraft = {
+  name: string;
+  enabled: boolean;
+  language: "ru" | "en";
+  lookback_hours: number;
+  ai_score_threshold: number;
+  max_items: number;
+  categories: string[];
+  exclusions: string[];
+  custom_instruction: string | null;
+  schedule_kind: ScheduleKind;
+  schedule_value: string;
+  timezone: string;
+};
+
+export type ReportResponse = ReportDraft & {
+  id: string;
+  next_run_at: string | null;
+};
+
+type ReportDefaults = Pick<ReportDraft, "language" | "timezone">;
+
+type ReportEditorProps = {
+  report: ReportResponse | null;
+  defaults?: ReportDefaults;
+  scheduleKinds?: ScheduleKind[];
+  onSaved: (report: ReportResponse) => void;
+  onDeleted?: (reportId: string) => void;
+};
+
+type FieldErrors = Partial<Record<keyof ReportDraft, string>>;
+type TouchedFields = Partial<Record<keyof ReportDraft, boolean>>;
+
+type MainButtonLike = {
+  setText?: (text: string) => void;
+  show?: () => void;
+  hide?: () => void;
+  enable?: () => void;
+  disable?: () => void;
+  onClick?: (callback: () => void) => void;
+  offClick?: (callback: () => void) => void;
+};
+
+const DEFAULT_SCHEDULE_KINDS: ScheduleKind[] = ["daily", "weekdays", "weekly", "cron"];
+const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const WEEKLY_PATTERN = /^(?:mon|tue|wed|thu|fri|sat|sun) (?:[01]\d|2[0-3]):[0-5]\d$/;
+
+const scheduleLabels: Record<ScheduleKind, string> = {
+  daily: "Каждый день",
+  weekdays: "По будням",
+  weekly: "Раз в неделю",
+  cron: "Cron",
+};
+
+const weekdayLabels = [
+  ["mon", "Понедельник"],
+  ["tue", "Вторник"],
+  ["wed", "Среда"],
+  ["thu", "Четверг"],
+  ["fri", "Пятница"],
+  ["sat", "Суббота"],
+  ["sun", "Воскресенье"],
+] as const;
+
+function defaultDraft(defaults?: ReportDefaults): ReportDraft {
+  return {
+    name: "",
+    enabled: true,
+    language: defaults?.language ?? "ru",
+    lookback_hours: 24,
+    ai_score_threshold: 7,
+    max_items: 10,
+    categories: [],
+    exclusions: [],
+    custom_instruction: null,
+    schedule_kind: "daily",
+    schedule_value: "09:00",
+    timezone: defaults?.timezone ?? "Europe/Moscow",
+  };
+}
+
+function draftFromReport(report: ReportResponse): ReportDraft {
+  const { id: _id, next_run_at: _nextRunAt, ...draft } = report;
+  return { ...draft, categories: [...draft.categories], exclusions: [...draft.exclusions] };
+}
+
+function normalizeDraft(draft: ReportDraft): ReportDraft {
+  return {
+    ...draft,
+    name: draft.name.trim(),
+    categories: uniqueStrings(draft.categories),
+    exclusions: uniqueStrings(draft.exclusions),
+    custom_instruction: draft.custom_instruction?.trim() || null,
+    schedule_value: draft.schedule_value.trim(),
+    timezone: draft.timezone.trim(),
+  };
+}
+
+function uniqueStrings(values: string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+function parseList(value: string): string[] {
+  return uniqueStrings(value.split(/[\n,]/));
+}
+
+function sameValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function validate(draft: ReportDraft): FieldErrors {
+  const errors: FieldErrors = {};
+  if (!draft.name.trim()) errors.name = "Введите название";
+  else if (draft.name.trim().length > 255) errors.name = "Не более 255 символов";
+  if (!Number.isInteger(draft.lookback_hours) || draft.lookback_hours < 1) {
+    errors.lookback_hours = "Укажите целое число от 1";
+  }
+  if (!Number.isFinite(draft.ai_score_threshold) || draft.ai_score_threshold < 0 || draft.ai_score_threshold > 10) {
+    errors.ai_score_threshold = "Укажите число от 0 до 10";
+  }
+  if (!Number.isInteger(draft.max_items) || draft.max_items < 1 || draft.max_items > 30) {
+    errors.max_items = "Укажите целое число от 1 до 30";
+  }
+  if ((draft.custom_instruction?.length ?? 0) > 2000) {
+    errors.custom_instruction = "Не более 2000 символов";
+  }
+  if (!draft.timezone.trim() || draft.timezone.trim().length > 64) {
+    errors.timezone = "Укажите часовой пояс";
+  }
+  const scheduleValue = draft.schedule_value.trim();
+  if (
+    ((draft.schedule_kind === "daily" || draft.schedule_kind === "weekdays") && !TIME_PATTERN.test(scheduleValue)) ||
+    (draft.schedule_kind === "weekly" && !WEEKLY_PATTERN.test(scheduleValue)) ||
+    (draft.schedule_kind === "cron" && scheduleValue.split(/\s+/).length !== 5)
+  ) {
+    errors.schedule_value = "Проверьте расписание";
+  }
+  return errors;
+}
+
+function patchPayload(snapshot: ReportDraft, draft: ReportDraft): Partial<ReportDraft> {
+  const normalizedSnapshot = normalizeDraft(snapshot);
+  const normalizedDraft = normalizeDraft(draft);
+  const payload: Partial<ReportDraft> = {};
+  (Object.keys(normalizedDraft) as (keyof ReportDraft)[]).forEach((key) => {
+    if (!sameValue(normalizedDraft[key], normalizedSnapshot[key])) {
+      Object.assign(payload, { [key]: normalizedDraft[key] });
+    }
+  });
+  return payload;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof ApiError ? error.message : "Не удалось выполнить запрос.";
+}
+
+function localizedDate(value: string | null): string {
+  if (!value) return "Не запланирован";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Не запланирован";
+  return new Intl.DateTimeFormat("ru-RU", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+function initialState(report: ReportResponse | null, defaults?: ReportDefaults) {
+  const draft = report ? draftFromReport(report) : defaultDraft(defaults);
+  return { draft, snapshot: draft };
+}
+
+function numericTextFromDraft(draft: ReportDraft) {
+  return {
+    lookback_hours: String(draft.lookback_hours),
+    ai_score_threshold: String(draft.ai_score_threshold),
+    max_items: String(draft.max_items),
+  };
+}
+
+export function ReportEditor({
+  report,
+  defaults,
+  scheduleKinds = DEFAULT_SCHEDULE_KINDS,
+  onSaved,
+  onDeleted,
+}: ReportEditorProps) {
+  const initial = useMemo(() => initialState(report, defaults), []);
+  const [draft, setDraft] = useState<ReportDraft>(initial.draft);
+  const [snapshot, setSnapshot] = useState<ReportDraft>(initial.snapshot);
+  const [categoriesText, setCategoriesText] = useState(initial.draft.categories.join(", "));
+  const [exclusionsText, setExclusionsText] = useState(initial.draft.exclusions.join(", "));
+  const [numericText, setNumericText] = useState(() => numericTextFromDraft(initial.draft));
+  const [serverReport, setServerReport] = useState<ReportResponse | null>(report);
+  const [serverErrors, setServerErrors] = useState<FieldErrors>({});
+  const [touched, setTouched] = useState<TouchedFields>({});
+  const [attempted, setAttempted] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const incomingFingerprint = useRef(JSON.stringify(report));
+
+  useEffect(() => {
+    const fingerprint = JSON.stringify(report);
+    if (fingerprint === incomingFingerprint.current) return;
+    incomingFingerprint.current = fingerprint;
+    const next = initialState(report, defaults);
+    setDraft(next.draft);
+    setSnapshot(next.snapshot);
+    setCategoriesText(next.draft.categories.join(", "));
+    setExclusionsText(next.draft.exclusions.join(", "));
+    setNumericText(numericTextFromDraft(next.draft));
+    setServerReport(report);
+    setServerErrors({});
+    setTouched({});
+    setAttempted(false);
+    setNotice(null);
+  }, [defaults, report]);
+
+  const clientErrors = validate(draft);
+  const visibleErrors = useMemo(() => {
+    const visible: FieldErrors = { ...serverErrors };
+    (Object.keys(clientErrors) as (keyof ReportDraft)[]).forEach((key) => {
+      if (attempted || touched[key]) visible[key] = clientErrors[key];
+    });
+    return visible;
+  }, [attempted, clientErrors, serverErrors, touched]);
+  const valid = Object.keys(clientErrors).length === 0;
+  const dirty = Object.keys(patchPayload(snapshot, draft)).length > 0;
+
+  const update = useCallback(<K extends keyof ReportDraft>(key: K, value: ReportDraft[K]) => {
+    setDraft((current) => ({ ...current, [key]: value }));
+    setTouched((current) => ({ ...current, [key]: true }));
+    setServerErrors((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    setNotice(null);
+  }, []);
+
+  const reconcileAfterNetworkFailure = useCallback(async (submitted: ReportDraft) => {
+    if (!serverReport) return;
+    try {
+      const fetched = await api.request<ReportResponse>(`/api/v1/reports/${serverReport.id}`);
+      const fetchedDraft = draftFromReport(fetched);
+      setSnapshot(fetchedDraft);
+      setServerReport(fetched);
+      if (sameValue(normalizeDraft(fetchedDraft), normalizeDraft(submitted))) {
+        setDraft(fetchedDraft);
+        setCategoriesText(fetchedDraft.categories.join(", "));
+        setExclusionsText(fetchedDraft.exclusions.join(", "));
+        setNumericText(numericTextFromDraft(fetchedDraft));
+        setTouched({});
+        setAttempted(false);
+        setNotice({ kind: "success", text: "Сохранено" });
+        onSaved(fetched);
+      }
+    } catch {
+      // The original error remains actionable; a failed reconciliation adds no second error.
+    }
+  }, [onSaved, serverReport]);
+
+  const save = useCallback(async () => {
+    setAttempted(true);
+    if (!valid || !dirty || saving) return;
+    const submitted = normalizeDraft(draft);
+    const payload = serverReport ? patchPayload(snapshot, submitted) : submitted;
+    setSaving(true);
+    setServerErrors({});
+    setNotice(null);
+    try {
+      const saved = await api.request<ReportResponse>(
+        serverReport ? `/api/v1/reports/${serverReport.id}` : "/api/v1/reports",
+        {
+          method: serverReport ? "PATCH" : "POST",
+          body: JSON.stringify(payload),
+        },
+      );
+      const savedDraft = draftFromReport(saved);
+      setDraft(savedDraft);
+      setSnapshot(savedDraft);
+      setCategoriesText(savedDraft.categories.join(", "));
+      setExclusionsText(savedDraft.exclusions.join(", "));
+      setNumericText(numericTextFromDraft(savedDraft));
+      setServerReport(saved);
+      setTouched({});
+      setAttempted(false);
+      setNotice({ kind: "success", text: "Сохранено" });
+      onSaved(saved);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 422 && error.fields) {
+        setServerErrors(error.fields as FieldErrors);
+      }
+      setNotice({ kind: "error", text: errorMessage(error) });
+      if (error instanceof ApiError && error.status === 0 && serverReport) {
+        await reconcileAfterNetworkFailure(submitted);
+      }
+    } finally {
+      setSaving(false);
+    }
+  }, [dirty, draft, onSaved, reconcileAfterNetworkFailure, saving, serverReport, snapshot, valid]);
+
+  useEffect(() => {
+    const button = telegram.mainButton as MainButtonLike | undefined;
+    if (!button) return;
+    button.setText?.("Сохранить");
+    button.show?.();
+    if (valid && dirty && !saving) button.enable?.();
+    else button.disable?.();
+    button.onClick?.(save);
+    return () => {
+      button.offClick?.(save);
+      button.hide?.();
+    };
+  }, [dirty, save, saving, valid]);
+
+  const remove = useCallback(async () => {
+    if (!serverReport || deleting) return;
+    setDeleting(true);
+    setNotice(null);
+    try {
+      await api.request<void>(`/api/v1/reports/${serverReport.id}`, { method: "DELETE" });
+      setConfirmDelete(false);
+      onDeleted?.(serverReport.id);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 0) {
+        try {
+          await api.request<ReportResponse>(`/api/v1/reports/${serverReport.id}`);
+        } catch (refetchError) {
+          if (refetchError instanceof ApiError && refetchError.status === 404) {
+            setConfirmDelete(false);
+            onDeleted?.(serverReport.id);
+            return;
+          }
+        }
+      }
+      setConfirmDelete(false);
+      setNotice({ kind: "error", text: errorMessage(error) });
+    } finally {
+      setDeleting(false);
+    }
+  }, [deleting, onDeleted, serverReport]);
+
+  const fieldProps = (key: keyof ReportDraft) => ({
+    "aria-describedby": visibleErrors[key] ? `${key}-error` : undefined,
+    "aria-invalid": visibleErrors[key] ? true : undefined,
+  });
+
+  const [weeklyDay = "mon", weeklyTime = "09:00"] = draft.schedule_value.split(" ");
+  const changeScheduleKind = (kind: ScheduleKind) => {
+    const value = kind === "weekly" ? "mon 09:00" : kind === "cron" ? "0 9 * * *" : "09:00";
+    setDraft((current) => ({ ...current, schedule_kind: kind, schedule_value: value }));
+    setTouched((current) => ({ ...current, schedule_kind: true, schedule_value: true }));
+    setServerErrors((current) => {
+      const next = { ...current };
+      delete next.schedule_kind;
+      delete next.schedule_value;
+      return next;
+    });
+    setNotice(null);
+  };
+
+  return (
+    <form className="report-editor" onSubmit={(event) => { event.preventDefault(); void save(); }} noValidate>
+      <section className="form-section" aria-labelledby="general-section">
+        <div className="section-heading">
+          <span className="section-kicker">01</span>
+          <h2 id="general-section">Основное</h2>
+        </div>
+        <div className="field">
+          <label htmlFor="report-name">Название</label>
+          <input id="report-name" {...fieldProps("name")} maxLength={255} value={draft.name} onChange={(event) => update("name", event.currentTarget.value)} />
+          <FieldError id="name-error" message={visibleErrors.name} />
+        </div>
+        <div className="field-grid">
+          <div className="field">
+            <label htmlFor="report-language">Язык</label>
+            <select id="report-language" value={draft.language} onChange={(event) => update("language", event.currentTarget.value as "ru" | "en")}>
+              <option value="ru">Русский</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="report-lookback">Период, часов</label>
+            <input
+              id="report-lookback"
+              {...fieldProps("lookback_hours")}
+              min="1"
+              type="number"
+              value={numericText.lookback_hours}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setNumericText((current) => ({ ...current, lookback_hours: value }));
+                update("lookback_hours", value === "" ? Number.NaN : Number(value));
+              }}
+            />
+            <FieldError id="lookback_hours-error" message={visibleErrors.lookback_hours} />
+          </div>
+          <div className="field">
+            <label htmlFor="report-max-items">Максимум материалов</label>
+            <input
+              id="report-max-items"
+              {...fieldProps("max_items")}
+              max="30"
+              min="1"
+              type="number"
+              value={numericText.max_items}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setNumericText((current) => ({ ...current, max_items: value }));
+                update("max_items", value === "" ? Number.NaN : Number(value));
+              }}
+            />
+            <FieldError id="max_items-error" message={visibleErrors.max_items} />
+          </div>
+          <div className="field">
+            <label htmlFor="report-score">Минимальная AI-оценка</label>
+            <input
+              id="report-score"
+              {...fieldProps("ai_score_threshold")}
+              max="10"
+              min="0"
+              step="0.5"
+              type="number"
+              value={numericText.ai_score_threshold}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setNumericText((current) => ({ ...current, ai_score_threshold: value }));
+                update("ai_score_threshold", value === "" ? Number.NaN : Number(value));
+              }}
+            />
+            <FieldError id="ai_score_threshold-error" message={visibleErrors.ai_score_threshold} />
+          </div>
+        </div>
+      </section>
+
+      <section className="form-section" aria-labelledby="filters-section">
+        <div className="section-heading">
+          <span className="section-kicker">02</span>
+          <h2 id="filters-section">Фильтры</h2>
+        </div>
+        <div className="field">
+          <label htmlFor="report-categories">Категории</label>
+          <textarea
+            id="report-categories"
+            {...fieldProps("categories")}
+            rows={2}
+            value={categoriesText}
+            onChange={(event) => {
+              setCategoriesText(event.currentTarget.value);
+              update("categories", parseList(event.currentTarget.value));
+            }}
+          />
+          <small>Через запятую или с новой строки</small>
+          <FieldError id="categories-error" message={visibleErrors.categories} />
+        </div>
+        <div className="field">
+          <label htmlFor="report-exclusions">Исключения</label>
+          <textarea
+            id="report-exclusions"
+            {...fieldProps("exclusions")}
+            rows={2}
+            value={exclusionsText}
+            onChange={(event) => {
+              setExclusionsText(event.currentTarget.value);
+              update("exclusions", parseList(event.currentTarget.value));
+            }}
+          />
+          <small>Темы и слова, которые не должны попасть в отчёт</small>
+          <FieldError id="exclusions-error" message={visibleErrors.exclusions} />
+        </div>
+        <div className="field">
+          <label htmlFor="report-instruction">Инструкция для AI</label>
+          <textarea id="report-instruction" {...fieldProps("custom_instruction")} maxLength={2000} rows={4} value={draft.custom_instruction ?? ""} onChange={(event) => update("custom_instruction", event.currentTarget.value || null)} />
+          <FieldError id="custom_instruction-error" message={visibleErrors.custom_instruction} />
+        </div>
+      </section>
+
+      <section className="form-section" aria-labelledby="schedule-section">
+        <div className="section-heading">
+          <span className="section-kicker">03</span>
+          <h2 id="schedule-section">Расписание</h2>
+        </div>
+        <div className="toggle-field">
+          <label htmlFor="report-enabled">
+            <strong>Отчёт включён</strong>
+            <small>Отключённый отчёт не запускается по расписанию</small>
+          </label>
+          <input id="report-enabled" type="checkbox" checked={draft.enabled} onChange={(event) => update("enabled", event.currentTarget.checked)} />
+        </div>
+        <div className="field">
+          <label htmlFor="report-schedule-kind">Тип расписания</label>
+          <select id="report-schedule-kind" {...fieldProps("schedule_kind")} value={draft.schedule_kind} onChange={(event) => changeScheduleKind(event.currentTarget.value as ScheduleKind)}>
+            {scheduleKinds.map((kind) => <option key={kind} value={kind}>{scheduleLabels[kind]}</option>)}
+          </select>
+          <FieldError id="schedule_kind-error" message={visibleErrors.schedule_kind} />
+        </div>
+        {draft.schedule_kind === "weekly" ? (
+          <div className="field-grid">
+            <div className="field">
+              <label htmlFor="report-weekday">День недели</label>
+              <select id="report-weekday" {...fieldProps("schedule_value")} value={weeklyDay} onChange={(event) => update("schedule_value", `${event.currentTarget.value} ${weeklyTime}`)}>
+                {weekdayLabels.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="report-weekly-time">Время</label>
+              <input id="report-weekly-time" {...fieldProps("schedule_value")} type="time" value={weeklyTime} onChange={(event) => update("schedule_value", `${weeklyDay} ${event.currentTarget.value}`)} />
+            </div>
+            <FieldError id="schedule_value-error" message={visibleErrors.schedule_value} />
+          </div>
+        ) : draft.schedule_kind === "cron" ? (
+          <div className="field">
+            <label htmlFor="report-cron">Cron-выражение</label>
+            <input id="report-cron" {...fieldProps("schedule_value")} placeholder="0 9 * * *" value={draft.schedule_value} onChange={(event) => update("schedule_value", event.currentTarget.value)} />
+            <small>Пять полей, не чаще одного раза в час</small>
+            <FieldError id="schedule_value-error" message={visibleErrors.schedule_value} />
+          </div>
+        ) : (
+          <div className="field">
+            <label htmlFor="report-time">Время</label>
+            <input id="report-time" {...fieldProps("schedule_value")} type="time" value={draft.schedule_value} onChange={(event) => update("schedule_value", event.currentTarget.value)} />
+            <FieldError id="schedule_value-error" message={visibleErrors.schedule_value} />
+          </div>
+        )}
+        <div className="field">
+          <label htmlFor="report-timezone">Часовой пояс</label>
+          <input id="report-timezone" {...fieldProps("timezone")} maxLength={64} value={draft.timezone} onChange={(event) => update("timezone", event.currentTarget.value)} />
+          <FieldError id="timezone-error" message={visibleErrors.timezone} />
+        </div>
+        {serverReport ? (
+          <p className="next-run"><span>Следующий запуск</span><strong>{localizedDate(serverReport.next_run_at)}</strong></p>
+        ) : null}
+      </section>
+
+      {notice ? (
+        <div className={`notice notice--${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>
+          <span>{notice.text}</span>
+          {notice.kind === "error" ? <button type="button" onClick={() => void save()} disabled={saving}>Повторить</button> : null}
+        </div>
+      ) : null}
+
+      <div className="editor-actions">
+        <button className="button button--primary" type="submit" disabled={!valid || !dirty || saving}>
+          {saving ? "Сохраняем…" : "Сохранить"}
+        </button>
+        {serverReport ? (
+          <button className="button button--text-danger" type="button" onClick={() => setConfirmDelete(true)}>
+            Удалить отчёт
+          </button>
+        ) : null}
+      </div>
+
+      {confirmDelete ? (
+        <ConfirmSheet
+          title="Удалить отчёт?"
+          description="Отчёт и его источники будут удалены без возможности восстановления."
+          confirmLabel="Да, удалить"
+          busy={deleting}
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => void remove()}
+        />
+      ) : null}
+    </form>
+  );
+}

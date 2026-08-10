@@ -137,6 +137,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     throw apiError(response.status, payload);
   }
+  if (response.status === 204) {
+    return undefined as T;
+  }
   if (payload === undefined) {
     throw new ApiError(response.status, "invalid_response", GENERIC_API_ERROR_MESSAGE);
   }

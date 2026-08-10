@@ -171,6 +171,16 @@ describe("api client", () => {
     );
   });
 
+  it("accepts an empty successful delete response", async () => {
+    mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
+    const client = (await apiModule()).api;
+
+    expect(client).toBeDefined();
+    await expect(
+      client!.request<void>("/api/v1/reports/report-1", { method: "DELETE" }),
+    ).resolves.toBeUndefined();
+  });
+
   it("overrides caller-controlled security headers without combining their values", async () => {
     mockFetch.mockResolvedValue(jsonResponse({ id: 1 }));
     const client = (await apiModule()).api;

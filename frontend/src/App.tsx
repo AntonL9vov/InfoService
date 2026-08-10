@@ -1,3 +1,239 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { ApiError, api } from "./api";
+import { AppShell } from "./components/AppShell";
+import { Dashboard } from "./features/dashboard/Dashboard";
+import {
+  ReportEditor,
+  type ReportResponse,
+  type ScheduleKind,
+} from "./features/reports/ReportEditor";
+import { telegram } from "./telegram";
+
+export type ReportSummary = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  next_run_at: string | null;
+  source_count: number;
+};
+
+type BootstrapResponse = {
+  user: {
+    telegram_user_id: number;
+    language: string;
+    timezone: string;
+  };
+  reports: ReportSummary[];
+  source_forms: unknown[];
+  schedule_kinds: ScheduleKind[];
+  deepseek: {
+    present: boolean;
+    key_mask: string | null;
+    validation_status: string | null;
+    last_validated_at: string | null;
+  };
+};
+
+type Navigation =
+  | { screen: "dashboard" }
+  | { screen: "report-create" }
+  | { screen: "report-edit"; reportId: string }
+  | { screen: "credentials" };
+
+type BackButtonLike = {
+  show?: () => void;
+  hide?: () => void;
+  onClick?: (callback: () => void) => void;
+  offClick?: (callback: () => void) => void;
+};
+
+function messageFor(error: unknown): string {
+  return error instanceof ApiError ? error.message : "Не удалось загрузить настройки.";
+}
+
 export function App() {
-  return null;
+  const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [bootstrapLoading, setBootstrapLoading] = useState(true);
+  const [navigation, setNavigation] = useState<Navigation>({ screen: "dashboard" });
+  const [activeReport, setActiveReport] = useState<ReportResponse | null>(null);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const started = useRef(false);
+
+  const loadBootstrap = useCallback(async () => {
+    setBootstrapLoading(true);
+    setBootstrapError(null);
+    try {
+      const response = await api.request<BootstrapResponse>("/api/v1/bootstrap");
+      setBootstrap(response);
+    } catch (error) {
+      setBootstrapError(messageFor(error));
+    } finally {
+      setBootstrapLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void loadBootstrap();
+  }, [loadBootstrap]);
+
+  const goDashboard = useCallback(() => {
+    setNavigation({ screen: "dashboard" });
+    setActiveReport(null);
+    setReportError(null);
+  }, []);
+
+  useEffect(() => {
+    const button = telegram.backButton as BackButtonLike | undefined;
+    if (!button) return;
+    if (navigation.screen === "dashboard") {
+      button.hide?.();
+      return;
+    }
+    button.show?.();
+    button.onClick?.(goDashboard);
+    return () => {
+      button.offClick?.(goDashboard);
+    };
+  }, [goDashboard, navigation.screen]);
+
+  const openReport = useCallback(async (summary: ReportSummary) => {
+    setNavigation({ screen: "report-edit", reportId: summary.id });
+    setActiveReport(null);
+    setReportError(null);
+    setReportLoading(true);
+    try {
+      const response = await api.request<ReportResponse>(`/api/v1/reports/${summary.id}`);
+      setActiveReport(response);
+    } catch (error) {
+      setReportError(messageFor(error));
+    } finally {
+      setReportLoading(false);
+    }
+  }, []);
+
+  const retryReport = useCallback(() => {
+    if (navigation.screen !== "report-edit" || !bootstrap) return;
+    const summary = bootstrap.reports.find((item) => item.id === navigation.reportId);
+    if (summary) void openReport(summary);
+  }, [bootstrap, navigation, openReport]);
+
+  const handleSaved = useCallback((saved: ReportResponse) => {
+    setActiveReport(saved);
+    setNavigation({ screen: "report-edit", reportId: saved.id });
+    setBootstrap((current) => {
+      if (!current) return current;
+      const existing = current.reports.find((item) => item.id === saved.id);
+      const summary: ReportSummary = {
+        id: saved.id,
+        name: saved.name,
+        enabled: saved.enabled,
+        next_run_at: saved.next_run_at,
+        source_count: existing?.source_count ?? 0,
+      };
+      return {
+        ...current,
+        reports: existing
+          ? current.reports.map((item) => item.id === saved.id ? summary : item)
+          : [...current.reports, summary],
+      };
+    });
+  }, []);
+
+  const handleDeleted = useCallback((reportId: string) => {
+    setBootstrap((current) => current ? {
+      ...current,
+      reports: current.reports.filter((item) => item.id !== reportId),
+    } : current);
+    goDashboard();
+  }, [goDashboard]);
+
+  if (bootstrapLoading && !bootstrap) {
+    return (
+      <AppShell title="Мои отчёты">
+        <div className="screen-state" role="status"><span className="loader" />Загружаем настройки…</div>
+      </AppShell>
+    );
+  }
+
+  if (bootstrapError && !bootstrap) {
+    return (
+      <AppShell title="Мои отчёты">
+        <div className="screen-state screen-state--error" role="alert">
+          <strong>Не удалось загрузить настройки</strong>
+          <p>{bootstrapError}</p>
+          <button className="button button--primary" type="button" onClick={() => void loadBootstrap()}>Повторить</button>
+        </div>
+      </AppShell>
+    );
+  }
+
+  if (!bootstrap) return null;
+
+  if (navigation.screen === "report-create") {
+    return (
+      <AppShell title="Новый отчёт" onBack={goDashboard}>
+        <ReportEditor
+          report={null}
+          defaults={{
+            language: bootstrap.user.language === "en" ? "en" : "ru",
+            timezone: bootstrap.user.timezone,
+          }}
+          scheduleKinds={bootstrap.schedule_kinds}
+          onSaved={handleSaved}
+          onDeleted={handleDeleted}
+        />
+      </AppShell>
+    );
+  }
+
+  if (navigation.screen === "report-edit") {
+    return (
+      <AppShell title="Настройка отчёта" onBack={goDashboard}>
+        {reportLoading ? <div className="screen-state" role="status"><span className="loader" />Загружаем отчёт…</div> : null}
+        {reportError ? (
+          <div className="screen-state screen-state--error" role="alert">
+            <strong>Не удалось открыть отчёт</strong>
+            <p>{reportError}</p>
+            <button className="button button--primary" type="button" onClick={retryReport}>Повторить</button>
+          </div>
+        ) : null}
+        {activeReport ? (
+          <ReportEditor
+            report={activeReport}
+            scheduleKinds={bootstrap.schedule_kinds}
+            onSaved={handleSaved}
+            onDeleted={handleDeleted}
+          />
+        ) : null}
+      </AppShell>
+    );
+  }
+
+  if (navigation.screen === "credentials") {
+    return (
+      <AppShell title="API-ключи" onBack={goDashboard}>
+        <section className="placeholder-card">
+          <span className="placeholder-card__icon" aria-hidden="true">◆</span>
+          <h2>DeepSeek</h2>
+          <p>Управление ключом будет доступно в разделе API-ключей.</p>
+        </section>
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell title="Мои отчёты">
+      <Dashboard
+        reports={bootstrap.reports}
+        onCreate={() => setNavigation({ screen: "report-create" })}
+        onCredentials={() => setNavigation({ screen: "credentials" })}
+        onOpenReport={(summary) => void openReport(summary)}
+      />
+    </AppShell>
+  );
 }
