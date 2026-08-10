@@ -9,6 +9,10 @@ from pydantic import BaseModel, ValidationError
 from starlette.exceptions import HTTPException
 
 from src.infoservice.errors import Conflict, LimitExceeded, NotFound
+from src.infoservice.llm.deepseek import (
+    CredentialVerificationUnavailable,
+    InvalidCredential,
+)
 
 from .auth import InvalidTelegramInitData
 
@@ -36,6 +40,30 @@ def _validation_fields(errors: list[dict[str, Any]]) -> dict[str, str]:
 
 
 def install_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(InvalidCredential)
+    async def invalid_credential_handler(
+        request: Request, exc: InvalidCredential
+    ) -> JSONResponse:
+        return _response(
+            422,
+            ApiError(
+                code="invalid_credential",
+                message="Ключ DeepSeek отклонён провайдером",
+            ),
+        )
+
+    @app.exception_handler(CredentialVerificationUnavailable)
+    async def unavailable_credential_handler(
+        request: Request, exc: CredentialVerificationUnavailable
+    ) -> JSONResponse:
+        return _response(
+            503,
+            ApiError(
+                code="credential_verification_unavailable",
+                message="Не удалось проверить ключ. Повторите попытку позже",
+            ),
+        )
+
     @app.exception_handler(InvalidTelegramInitData)
     async def invalid_telegram_handler(request: Request, exc: InvalidTelegramInitData) -> JSONResponse:
         return _response(401, ApiError(code="invalid_telegram_auth", message="Откройте Mini App заново"))

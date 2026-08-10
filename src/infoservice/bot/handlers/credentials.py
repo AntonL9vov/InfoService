@@ -7,12 +7,10 @@ deleted regardless of the validation outcome.
 
 from __future__ import annotations
 
-import asyncio
-
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infoservice.bot.keyboards import confirmation_menu, credential_menu
@@ -28,8 +26,12 @@ from src.infoservice.bot.messages_ru import (
     REPLACE_CONFIRMATION,
 )
 from src.infoservice.bot.states import Credentials
-from src.infoservice.db.models import LLMCredential, Report, User
-from src.infoservice.db.repositories.credentials import CreateCredential, CredentialRepository
+from src.infoservice.credentials import (
+    delete_deepseek_key,
+    encrypt_deepseek_key,
+    save_deepseek_key,
+)
+from src.infoservice.db.models import LLMCredential, User
 from src.infoservice.llm.deepseek import (
     CredentialVerificationUnavailable,
     DeepSeekVerifier,
@@ -41,26 +43,10 @@ from src.infoservice.security.credentials import CredentialCipher
 router = Router(name="credentials")
 
 
-def encrypt_deepseek_key(cipher: CredentialCipher, key: str) -> tuple[str, str]:
-    """Return encrypted storage data and a safe display mask for ``key``."""
-    return cipher.encrypt(key), cipher.mask(key)
-
-
 async def _credential_for_user(session: AsyncSession, user: User) -> LLMCredential | None:
     return await session.scalar(
         select(LLMCredential).where(LLMCredential.user_id == user.id, LLMCredential.provider == "deepseek")
     )
-
-
-async def delete_deepseek_key(session: AsyncSession, user: User) -> bool:
-    """Remove a user's key and stop reports that cannot run without it."""
-    credential = await _credential_for_user(session, user)
-    if credential is None:
-        return False
-    await session.delete(credential)
-    await session.execute(update(Report).where(Report.user_id == user.id).values(enabled=False))
-    await session.flush()
-    return True
 
 
 @router.callback_query(F.data == "llm")
@@ -119,19 +105,15 @@ async def receive_key(
 ) -> None:
     key = message.text.strip()
     try:
-        await asyncio.to_thread(verifier.verify, key)
-        ciphertext, mask = encrypt_deepseek_key(cipher, key)
-        await CredentialRepository(session).upsert(
-            user.id,
-            CreateCredential(provider="deepseek", model="deepseek-v4-flash", ciphertext=ciphertext.encode(), key_mask=mask),
-        )
-        await session.execute(update(Report).where(Report.user_id == user.id).values(enabled=True))
+        credential = await save_deepseek_key(session, user, key, cipher, verifier)
     except InvalidCredential:
         await message.answer(KEY_INVALID)
     except CredentialVerificationUnavailable:
         await message.answer(KEY_UNAVAILABLE)
     else:
         await state.clear()
-        await message.answer(KEY_SAVED.format(mask=mask), reply_markup=credential_menu())
+        await message.answer(
+            KEY_SAVED.format(mask=credential.key_mask), reply_markup=credential_menu()
+        )
     finally:
         await message.delete()

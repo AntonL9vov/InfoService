@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 from cryptography.fernet import Fernet
 
+from src.infoservice import credentials as credential_service
 from src.infoservice.bot.handlers import credentials
 from src.infoservice.bot.handlers.credentials import add_key, delete_deepseek_key, encrypt_deepseek_key, receive_key, replace_key
 from src.infoservice.llm.deepseek import CredentialVerificationUnavailable
@@ -28,6 +29,7 @@ async def test_received_key_is_deleted_and_persisted_only_as_ciphertext(monkeypa
 
         async def upsert(self, user_id, data):
             saved.append(data)
+            return SimpleNamespace(key_mask=data.key_mask)
 
     class Verifier:
         def verify(self, candidate):
@@ -52,8 +54,8 @@ async def test_received_key_is_deleted_and_persisted_only_as_ciphertext(monkeypa
         async def clear(self):
             self.cleared = True
 
-    monkeypatch.setattr(credentials, "CredentialRepository", Repository)
-    monkeypatch.setattr(credentials.asyncio, "to_thread", run_in_test_executor)
+    monkeypatch.setattr(credential_service, "CredentialRepository", Repository)
+    monkeypatch.setattr(credential_service.asyncio, "to_thread", run_in_test_executor)
     message = Message()
     state = State()
     cipher = CredentialCipher(Fernet.generate_key().decode())
@@ -72,19 +74,15 @@ async def test_received_key_is_deleted_and_persisted_only_as_ciphertext(monkeypa
 
 @pytest.mark.asyncio
 async def test_deleting_key_disables_the_users_reports():
-    credential = object()
-
     class Session:
         def __init__(self):
-            self.deleted = []
+            self.scalar_statements = []
             self.executed = []
             self.flushed = False
 
         async def scalar(self, statement):
-            return credential
-
-        async def delete(self, value):
-            self.deleted.append(value)
+            self.scalar_statements.append(statement)
+            return "credential-id"
 
         async def execute(self, statement):
             self.executed.append(statement)
@@ -94,7 +92,7 @@ async def test_deleting_key_disables_the_users_reports():
 
     session = Session()
     assert await delete_deepseek_key(session, SimpleNamespace(id="user-id")) is True
-    assert session.deleted == [credential]
+    assert len(session.scalar_statements) == 1
     assert len(session.executed) == 1
     assert session.flushed is True
 
@@ -149,7 +147,7 @@ async def test_verifier_failure_still_deletes_submitted_key(monkeypatch):
         async def delete(self):
             self.deleted = True
 
-    monkeypatch.setattr(credentials.asyncio, "to_thread", run_in_test_executor)
+    monkeypatch.setattr(credential_service.asyncio, "to_thread", run_in_test_executor)
     message = Message()
 
     await receive_key(message, object(), object(), SimpleNamespace(id="user-id"), object(), Verifier())
@@ -166,7 +164,7 @@ async def test_successful_key_add_reenables_reports_after_a_delete(monkeypatch):
             pass
 
         async def upsert(self, user_id, data):
-            pass
+            return SimpleNamespace(key_mask=data.key_mask)
 
     class Verifier:
         def verify(self, candidate):
@@ -195,8 +193,8 @@ async def test_successful_key_add_reenables_reports_after_a_delete(monkeypatch):
         async def execute(self, statement):
             self.executed.append(statement)
 
-    monkeypatch.setattr(credentials, "CredentialRepository", Repository)
-    monkeypatch.setattr(credentials.asyncio, "to_thread", run_in_test_executor)
+    monkeypatch.setattr(credential_service, "CredentialRepository", Repository)
+    monkeypatch.setattr(credential_service.asyncio, "to_thread", run_in_test_executor)
     session = Session()
 
     await receive_key(Message(), State(), session, SimpleNamespace(id="user-id"), CredentialCipher(Fernet.generate_key().decode()), Verifier())

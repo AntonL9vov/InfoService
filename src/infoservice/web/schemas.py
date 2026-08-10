@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from src.infoservice.db.models import Report, Source
 from src.infoservice.db.repositories.reports import CreateReport, UNSET, UpdateReport
@@ -31,6 +31,12 @@ class DeepSeekCredentialStatus(BaseModel):
     key_mask: str | None = None
     validation_status: str | None = None
     last_validated_at: datetime | None = None
+
+
+class DeepSeekCredentialRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: SecretStr = Field(min_length=1, max_length=4096)
 
 
 class BootstrapResponse(BaseModel):

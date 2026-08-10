@@ -3,6 +3,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from ..db.session import create_session_factory
+from ..llm.deepseek import DeepSeekVerifier
+from ..security.credentials import CredentialCipher
 from ..settings import Settings
 from .errors import install_error_handlers
 from .routes import api_router
@@ -18,6 +20,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = resolved
     app.state.session_factory = create_session_factory(resolved.database_url)
+    app.state.credential_cipher = CredentialCipher(
+        resolved.app_encryption_key.get_secret_value()
+    )
+    app.state.deepseek_verifier = DeepSeekVerifier()
     install_error_handlers(app)
 
     if resolved.mini_app_origin:
