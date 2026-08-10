@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../../api";
@@ -285,6 +285,185 @@ describe("ReportEditor", () => {
     expect(mockRequest).toHaveBeenNthCalledWith(3, "/api/v1/reports/report-new");
     expect(mockRequest.mock.calls.filter(([path]) => path === "/api/v1/reports")).toHaveLength(1);
     expect(onSaved).toHaveBeenCalledWith(created);
+  });
+
+  it.each([
+    ["bootstrap failure", "bootstrap-failure"],
+    ["no new candidate", "no-candidate"],
+    ["candidate fetch failure", "candidate-failure"],
+  ])("never retries POST after ambiguous create with %s", async (_label, scenario) => {
+    let bootstrapCalls = 0;
+    mockRequest.mockImplementation((path: string, request?: RequestInit) => {
+      if (path === "/api/v1/reports" && request?.method === "POST") {
+        return Promise.reject(new ApiError(0, "network_error", "Не удалось выполнить запрос."));
+      }
+      if (path === "/api/v1/bootstrap") {
+        bootstrapCalls += 1;
+        if (scenario === "bootstrap-failure") {
+          return Promise.reject(new ApiError(503, "unavailable", "Сервис недоступен"));
+        }
+        return Promise.resolve({
+          reports: scenario === "no-candidate"
+            ? [{ id: "report-existing" }]
+            : [{ id: "report-existing" }, { id: "report-new" }],
+        });
+      }
+      if (path === "/api/v1/reports/report-new") {
+        return Promise.reject(new ApiError(503, "unavailable", "Сервис недоступен"));
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(
+      <ReportEditor
+        report={null}
+        defaults={{ language: "ru", timezone: "Europe/Moscow" }}
+        knownReportIds={["report-existing"]}
+        onSaved={vi.fn()}
+      />,
+    );
+    fireEvent.change(input("Название"), { target: { value: "Новый отчёт" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    const reconcile = await screen.findByRole("button", { name: "Проверить ещё раз" });
+    fireEvent.click(reconcile);
+
+    await waitFor(() => expect(bootstrapCalls).toBe(2));
+    expect(mockRequest.mock.calls.filter(([path, request]) => (
+      path === "/api/v1/reports" && (request as RequestInit | undefined)?.method === "POST"
+    ))).toHaveLength(1);
+    expect(input("Название").value).toBe("Новый отчёт");
+  });
+
+  it("uses an atomic lock for rapid native and Telegram saves", async () => {
+    let listener: (() => void) | undefined;
+    let resolveSave: ((value: ReportResponse) => void) | undefined;
+    window.Telegram = {
+      WebApp: {
+        initData: "signed",
+        MainButton: {
+          onClick: vi.fn((next: () => void) => { listener = next; }),
+          offClick: vi.fn(),
+        },
+        ready: vi.fn(),
+        expand: vi.fn(),
+      },
+    };
+    mockRequest.mockImplementation(() => new Promise((resolve) => { resolveSave = resolve; }));
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} />);
+    fireEvent.change(input("Название"), { target: { value: "Один запрос" } });
+    const nativeSave = screen.getByRole("button", { name: "Сохранить" });
+    const telegramSave = listener;
+
+    fireEvent.click(nativeSave);
+    telegramSave?.();
+
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveSave?.({ ...reportFixture, name: "Один запрос" }); });
+  });
+
+  it("uses one mutation lock across delete and a stale Telegram save callback", async () => {
+    let listener: (() => void) | undefined;
+    let resolveDelete: (() => void) | undefined;
+    window.Telegram = {
+      WebApp: {
+        initData: "signed",
+        MainButton: {
+          onClick: vi.fn((next: () => void) => { listener = next; }),
+          offClick: vi.fn(),
+        },
+        ready: vi.fn(),
+        expand: vi.fn(),
+      },
+    };
+    mockRequest.mockImplementation((_path: string, request?: RequestInit) => {
+      if (request?.method === "DELETE") return new Promise<void>((resolve) => { resolveDelete = resolve; });
+      return Promise.resolve(reportFixture);
+    });
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} onDeleted={vi.fn()} />);
+    fireEvent.change(input("Название"), { target: { value: "Грязный черновик" } });
+    const staleSave = listener;
+    fireEvent.click(screen.getByRole("button", { name: "Удалить отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+
+    staleSave?.();
+
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+    expect(mockRequest).toHaveBeenCalledWith(
+      "/api/v1/reports/report-1",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+    await act(async () => { resolveDelete?.(); });
+  });
+
+  it.each([
+    ["pristine", false],
+    ["dirty", true],
+  ])("recovers a failed delete from a %s editor without saving", async (_label, dirtyDraft) => {
+    mockRequest
+      .mockRejectedValueOnce(new ApiError(503, "unavailable", "Удаление недоступно"))
+      .mockResolvedValueOnce(undefined);
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} onDeleted={vi.fn()} />);
+    if (dirtyDraft) fireEvent.change(input("Название"), { target: { value: "Несохранённый текст" } });
+    fireEvent.click(screen.getByRole("button", { name: "Удалить отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+
+    const retryDelete = await screen.findByRole("button", { name: "Повторить удаление" });
+    fireEvent.click(retryDelete);
+
+    expect(screen.getByRole("dialog")).not.toBeNull();
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+    expect(mockRequest.mock.calls.some(([, request]) => (request as RequestInit | undefined)?.method === "PATCH")).toBe(false);
+    if (dirtyDraft) expect(input("Название").value).toBe("Несохранённый текст");
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+    await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(2));
+    expect(mockRequest.mock.calls.every(([, request]) => (request as RequestInit | undefined)?.method === "DELETE")).toBe(true);
+  });
+
+  it.each([
+    ["every minute cron", "cron", "* * * * *"],
+    ["sub-hourly cron", "cron", "*/15 * * * *"],
+    ["malformed cron", "cron", "word 9 * * *"],
+    ["out-of-range cron", "cron", "60 9 * * *"],
+    ["unknown timezone", "timezone", "Secret/Unknown"],
+    ["path-like timezone", "timezone", "../UTC"],
+  ])("disables save for backend-invalid %s", (_label, field, value) => {
+    const actions: string[] = [];
+    window.Telegram = {
+      WebApp: {
+        initData: "signed",
+        MainButton: {
+          enable: vi.fn(() => actions.push("enable")),
+          disable: vi.fn(() => actions.push("disable")),
+          onClick: vi.fn(),
+          offClick: vi.fn(),
+        },
+        ready: vi.fn(),
+        expand: vi.fn(),
+      },
+    };
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} />);
+    if (field === "cron") {
+      fireEvent.change(screen.getByLabelText("Тип расписания"), { target: { value: "cron" } });
+      fireEvent.change(input("Cron-выражение"), { target: { value } });
+    } else {
+      fireEvent.change(input("Часовой пояс"), { target: { value } });
+    }
+
+    expect((screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(actions.at(-1)).toBe("disable");
+  });
+
+  it.each([
+    ["daily time", "daily", "10:30", "Europe/Moscow"],
+    ["hourly cron", "cron", "0 * * * *", "Europe/Moscow"],
+    ["daily cron", "cron", "15 9 * * 1-5", "UTC"],
+  ])("enables save for valid %s", (_label, kind, value, timezone) => {
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Тип расписания"), { target: { value: kind } });
+    fireEvent.change(input(kind === "cron" ? "Cron-выражение" : "Время"), { target: { value } });
+    fireEvent.change(input("Часовой пояс"), { target: { value: timezone } });
+
+    expect((screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("disables saving for pristine or invalid drafts", () => {

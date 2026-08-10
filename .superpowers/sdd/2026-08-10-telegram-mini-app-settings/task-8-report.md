@@ -194,3 +194,117 @@ vite v8.2.1 building client environment for production...
 ```
 
 `git diff --check` also exited 0.
+
+## Controller Fix round 1
+
+All five Important controller findings were addressed without expanding the
+Task 8 source or credential scope:
+
+- An ambiguous create now enters an explicit uncertain state. Both native and
+  Telegram save controls are disabled, and the only recovery request is
+  `Проверить ещё раз`, which repeats GET reconciliation and can never issue a
+  second POST. Bootstrap failure, no-new-candidate, and candidate-GET failure
+  are covered separately.
+- App navigation now has a synchronous epoch. Create, edit, and delete
+  callbacks captured by an older editor are ignored after BackButton/newer
+  navigation, so late completions cannot reopen an editor or force dashboard.
+- Save and delete share a synchronous ref-backed mutation lock. It closes the
+  same-turn gap left by render-state booleans, including native/Telegram
+  duplicate save activation and stale-save/delete cross-operation races. The
+  lock is released from `finally`, including request failures.
+- Delete failure recovery is operation-specific: `Повторить удаление` reopens
+  the destructive confirmation and never calls PATCH. Dirty drafts remain
+  untouched.
+- Client schedule validation now checks five-field cron syntax and ranges,
+  rejects minute schedules that can run more than hourly, and validates IANA
+  timezone names through `Intl.supportedValuesOf` with
+  `Intl.DateTimeFormat` fallback. No new dependency or lockfile change was
+  needed.
+
+### RED evidence
+
+Command:
+
+```sh
+cd frontend && npm test -- --run src/features/reports/ReportEditor.test.tsx src/App.test.tsx
+```
+
+Observed exit 1 before implementation:
+
+```text
+Test Files  2 failed (2)
+Tests       16 failed | 26 passed (42)
+```
+
+The failures comprised all three ambiguous-create reconciliation branches,
+all three post-BackButton mutation completions, rapid duplicate and
+cross-operation mutations, pristine and dirty delete recovery, and invalid
+cron/timezone cases.
+
+### Focused GREEN evidence
+
+The same focused command exited 0 after implementation:
+
+```text
+Test Files  2 passed (2)
+Tests       42 passed (42)
+Duration    1.92s
+```
+
+### Final GREEN evidence
+
+Command:
+
+```sh
+cd frontend && npm test && npm run typecheck && npm run build && git diff --check
+```
+
+Observed exit 0:
+
+```text
+Test Files  5 passed (5)
+Tests       54 passed (54)
+tsc -b --pretty false
+vite v8.2.1 building client environment for production...
+✓ 23 modules transformed.
+✓ built in 85ms
+```
+
+`git diff --check` also exited 0.
+
+### Documentation evidence
+
+Context7 current primary documentation was consulted for React 19 refs and
+stale asynchronous work (`/react/react/v19.2.7`), Vitest controlled promises
+and mocks (`/vitest-dev/vitest/v4.1.6`), and Testing Library `act`, `waitFor`,
+accessible roles, and labels (`/testing-library/testing-library-docs`). This
+informed the ref-backed atomic guards, navigation epoch, and deterministic
+async regression tests.
+
+### Controller Fix round 1 self-review
+
+- Once a create receives status 0, there is no UI or Telegram path back to
+  POST. Reconciliation retains the submitted normalized draft in a ref and
+  only adopts an exact server response.
+- Navigation epochs advance synchronously for dashboard return, report open,
+  creation, credentials, and accepted save transitions. Callback guards check
+  the captured editor epoch before any parent state mutation.
+- Mutation exclusion does not depend on React scheduling: the shared ref is
+  acquired before the first await and released in `finally`. Existing visual
+  busy/disabled states remain as user feedback.
+- Delete recovery always requires renewed confirmation; tests additionally
+  prove that a dirty editor keeps its draft and sends no PATCH.
+- Cron validation accepts hourly/daily examples such as `0 * * * *` and
+  `15 9 * * 1-5`, while rejecting `* * * * *`, `*/15 * * * *`, malformed and
+  out-of-range expressions. Daily time, `UTC`, and `Europe/Moscow` remain
+  valid; unknown and path-like timezones are rejected before a request.
+- No owner identifier, Telegram user ID, secret, or credential value was added
+  to the rendered UI. No backend, deployment, router, E2E, or dependency
+  changes were made.
+
+### Controller Fix round 1 concerns
+
+- The frontend cron validator deliberately supports the conventional
+  five-field numeric/name syntax used by the editor and backend tests. Exotic
+  croniter extensions are rejected client-side rather than approximated.
+- No E2E scenarios were added or run, per the Task 8 boundary.

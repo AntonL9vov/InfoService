@@ -41,6 +41,8 @@ type ReportEditorProps = {
 
 type FieldErrors = Partial<Record<keyof ReportDraft, string>>;
 type TouchedFields = Partial<Record<keyof ReportDraft, boolean>>;
+type NoticeAction = "save" | "reconcile-create" | "reconfirm-delete";
+type Notice = { kind: "error" | "success"; text: string; action?: NoticeAction };
 
 type MainButtonLike = {
   setText?: (text: string) => void;
@@ -56,6 +58,13 @@ const DEFAULT_SCHEDULE_KINDS: ScheduleKind[] = ["daily", "weekdays", "weekly", "
 const EMPTY_REPORT_IDS: readonly string[] = [];
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const WEEKLY_PATTERN = /^(?:mon|tue|wed|thu|fri|sat|sun) (?:[01]\d|2[0-3]):[0-5]\d$/;
+const CRON_RANGES = [
+  [0, 59, []],
+  [0, 23, []],
+  [1, 31, []],
+  [1, 12, ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]],
+  [0, 7, ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]],
+] as const;
 
 const scheduleLabels: Record<ScheduleKind, string> = {
   daily: "Каждый день",
@@ -125,6 +134,56 @@ function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function validCronValue(value: string, min: number, max: number, names: readonly string[]): boolean {
+  if (names.includes(value.toLowerCase())) return true;
+  if (!/^\d+$/.test(value)) return false;
+  const parsed = Number(value);
+  return parsed >= min && parsed <= max;
+}
+
+function validCronField(field: string, min: number, max: number, names: readonly string[]): boolean {
+  return field.split(",").every((part) => {
+    const [range, step, extra] = part.split("/");
+    if (extra !== undefined || (step !== undefined && (!/^\d+$/.test(step) || Number(step) < 1))) return false;
+    if (range === "*") return true;
+    const [start, end, extraRange] = range.split("-");
+    if (extraRange !== undefined || !validCronValue(start, min, max, names)) return false;
+    if (end === undefined) return true;
+    return validCronValue(end, min, max, names) && (
+      names.length > 0 || Number(start) <= Number(end)
+    );
+  });
+}
+
+function validHourlyCron(value: string): boolean {
+  const fields = value.trim().split(/\s+/);
+  if (fields.length !== CRON_RANGES.length) return false;
+  // More than one minute value per hour can create sub-hourly runs. A single
+  // concrete minute keeps every accepted expression at the backend minimum.
+  if (!/^\d+$/.test(fields[0]) || Number(fields[0]) > 59) return false;
+  return fields.every((field, index) => {
+    const [min, max, names] = CRON_RANGES[index];
+    return validCronField(field, min, max, names);
+  });
+}
+
+function validTimeZone(value: string): boolean {
+  const timezone = value.trim();
+  if (!timezone || timezone.length > 64 || timezone.startsWith(".") || timezone.startsWith("/") || timezone.includes("\\")) {
+    return false;
+  }
+  const intlWithSupportedValues = Intl as typeof Intl & {
+    supportedValuesOf?: (key: "timeZone") => string[];
+  };
+  if (intlWithSupportedValues.supportedValuesOf?.("timeZone").includes(timezone)) return true;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function validate(draft: ReportDraft): FieldErrors {
   const errors: FieldErrors = {};
   if (!draft.name.trim()) errors.name = "Введите название";
@@ -141,14 +200,14 @@ function validate(draft: ReportDraft): FieldErrors {
   if ((draft.custom_instruction?.length ?? 0) > 2000) {
     errors.custom_instruction = "Не более 2000 символов";
   }
-  if (!draft.timezone.trim() || draft.timezone.trim().length > 64) {
-    errors.timezone = "Укажите часовой пояс";
+  if (!validTimeZone(draft.timezone)) {
+    errors.timezone = "Укажите корректный часовой пояс IANA";
   }
   const scheduleValue = draft.schedule_value.trim();
   if (
     ((draft.schedule_kind === "daily" || draft.schedule_kind === "weekdays") && !TIME_PATTERN.test(scheduleValue)) ||
     (draft.schedule_kind === "weekly" && !WEEKLY_PATTERN.test(scheduleValue)) ||
-    (draft.schedule_kind === "cron" && scheduleValue.split(/\s+/).length !== 5)
+    (draft.schedule_kind === "cron" && !validHourlyCron(scheduleValue))
   ) {
     errors.schedule_value = "Проверьте расписание";
   }
@@ -213,11 +272,15 @@ export function ReportEditor({
   const [touched, setTouched] = useState<TouchedFields>({});
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [createUncertain, setCreateUncertain] = useState(false);
   const incomingFingerprint = useRef(JSON.stringify(report));
   const adoptedFingerprint = useRef<string | null>(null);
+  const mutationLock = useRef<"save" | "delete" | null>(null);
+  const reconciliationLock = useRef(false);
+  const uncertainCreateDraft = useRef<ReportDraft | null>(null);
 
   useEffect(() => {
     const fingerprint = JSON.stringify(report);
@@ -238,6 +301,8 @@ export function ReportEditor({
     setTouched({});
     setAttempted(false);
     setNotice(null);
+    setCreateUncertain(false);
+    uncertainCreateDraft.current = null;
   }, [defaults, report]);
 
   const clientErrors = validate(draft);
@@ -273,6 +338,8 @@ export function ReportEditor({
     setServerReport(saved);
     setTouched({});
     setAttempted(false);
+    setCreateUncertain(false);
+    uncertainCreateDraft.current = null;
     setNotice({ kind: "success", text: "Сохранено" });
     onSaved(saved);
   }, [defaults?.timezone, onSaved]);
@@ -292,7 +359,7 @@ export function ReportEditor({
     }
   }, [adoptSaved, defaults?.timezone, serverReport]);
 
-  const reconcileCreatedAfterNetworkFailure = useCallback(async (submitted: ReportDraft) => {
+  const reconcileCreatedAfterNetworkFailure = useCallback(async (submitted: ReportDraft): Promise<boolean> => {
     try {
       const bootstrap = await api.request<{ reports: Array<{ id: string }> }>("/api/v1/bootstrap");
       const known = new Set(knownReportIds);
@@ -302,20 +369,41 @@ export function ReportEditor({
           const fetched = await api.request<ReportResponse>(`/api/v1/reports/${candidate.id}`);
           if (sameValue(normalizeDraft(draftFromReport(fetched, defaults?.timezone)), normalizeDraft(submitted))) {
             adoptSaved(fetched);
-            return;
+            return true;
           }
         } catch {
           // Continue checking other newly visible owned reports.
         }
       }
     } catch {
-      // The original error and dirty draft remain available for explicit retry.
+      // The explicit reconciliation action remains safe to retry.
     }
+    return false;
   }, [adoptSaved, defaults?.timezone, knownReportIds]);
+
+  const retryCreateReconciliation = useCallback(async () => {
+    const submitted = uncertainCreateDraft.current;
+    if (!submitted || reconciliationLock.current || mutationLock.current) return;
+    reconciliationLock.current = true;
+    setNotice(null);
+    try {
+      const reconciled = await reconcileCreatedAfterNetworkFailure(submitted);
+      if (!reconciled) {
+        setNotice({
+          kind: "error",
+          text: "Не удалось подтвердить создание. Не создавайте отчёт повторно — сначала проверьте результат.",
+          action: "reconcile-create",
+        });
+      }
+    } finally {
+      reconciliationLock.current = false;
+    }
+  }, [reconcileCreatedAfterNetworkFailure]);
 
   const save = useCallback(async () => {
     setAttempted(true);
-    if (!valid || !dirty || saving || deleting || confirmDelete) return;
+    if (!valid || !dirty || saving || deleting || confirmDelete || createUncertain || mutationLock.current) return;
+    mutationLock.current = "save";
     const submitted = normalizeDraft(draft);
     const payload = serverReport ? patchPayload(snapshot, submitted) : submitted;
     setSaving(true);
@@ -334,32 +422,46 @@ export function ReportEditor({
       if (error instanceof ApiError && error.status === 422 && error.fields) {
         setServerErrors(error.fields as FieldErrors);
       }
-      setNotice({ kind: "error", text: errorMessage(error) });
       if (error instanceof ApiError && error.status === 0) {
-        if (serverReport) await reconcileAfterNetworkFailure(submitted);
-        else await reconcileCreatedAfterNetworkFailure(submitted);
+        if (serverReport) {
+          setNotice({ kind: "error", text: errorMessage(error), action: "save" });
+          await reconcileAfterNetworkFailure(submitted);
+        } else {
+          uncertainCreateDraft.current = submitted;
+          setCreateUncertain(true);
+          setNotice({
+            kind: "error",
+            text: "Создание могло завершиться. Не создавайте отчёт повторно — сначала проверьте результат.",
+            action: "reconcile-create",
+          });
+          await reconcileCreatedAfterNetworkFailure(submitted);
+        }
+      } else {
+        setNotice({ kind: "error", text: errorMessage(error), action: "save" });
       }
     } finally {
+      if (mutationLock.current === "save") mutationLock.current = null;
       setSaving(false);
     }
-  }, [adoptSaved, confirmDelete, deleting, dirty, draft, reconcileAfterNetworkFailure, reconcileCreatedAfterNetworkFailure, saving, serverReport, snapshot, valid]);
+  }, [adoptSaved, confirmDelete, createUncertain, deleting, dirty, draft, reconcileAfterNetworkFailure, reconcileCreatedAfterNetworkFailure, saving, serverReport, snapshot, valid]);
 
   useEffect(() => {
     const button = telegram.mainButton as MainButtonLike | undefined;
     if (!button) return;
     button.setText?.("Сохранить");
     button.show?.();
-    if (valid && dirty && !saving && !deleting && !confirmDelete) button.enable?.();
+    if (valid && dirty && !saving && !deleting && !confirmDelete && !createUncertain) button.enable?.();
     else button.disable?.();
     button.onClick?.(save);
     return () => {
       button.offClick?.(save);
       button.hide?.();
     };
-  }, [confirmDelete, deleting, dirty, save, saving, valid]);
+  }, [confirmDelete, createUncertain, deleting, dirty, save, saving, valid]);
 
   const remove = useCallback(async () => {
-    if (!serverReport || deleting || saving) return;
+    if (!serverReport || deleting || saving || mutationLock.current) return;
+    mutationLock.current = "delete";
     setDeleting(true);
     setNotice(null);
     try {
@@ -379,8 +481,9 @@ export function ReportEditor({
         }
       }
       setConfirmDelete(false);
-      setNotice({ kind: "error", text: errorMessage(error) });
+      setNotice({ kind: "error", text: errorMessage(error), action: "reconfirm-delete" });
     } finally {
+      if (mutationLock.current === "delete") mutationLock.current = null;
       setDeleting(false);
     }
   }, [deleting, onDeleted, saving, serverReport]);
@@ -580,12 +683,14 @@ export function ReportEditor({
       {notice ? (
         <div className={`notice notice--${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>
           <span>{notice.text}</span>
-          {notice.kind === "error" ? <button type="button" onClick={() => void save()} disabled={saving}>Повторить</button> : null}
+          {notice.action === "save" ? <button type="button" onClick={() => void save()} disabled={saving}>Повторить</button> : null}
+          {notice.action === "reconcile-create" ? <button type="button" onClick={() => void retryCreateReconciliation()}>Проверить ещё раз</button> : null}
+          {notice.action === "reconfirm-delete" ? <button type="button" onClick={() => { setNotice(null); setConfirmDelete(true); }}>Повторить удаление</button> : null}
         </div>
       ) : null}
 
       <div className="editor-actions">
-        <button className="button button--primary" type="submit" disabled={!valid || !dirty || saving || deleting || confirmDelete}>
+        <button className="button button--primary" type="submit" disabled={!valid || !dirty || saving || deleting || confirmDelete || createUncertain}>
           {saving ? "Сохраняем…" : "Сохранить"}
         </button>
         {serverReport ? (

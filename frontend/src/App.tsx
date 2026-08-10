@@ -62,6 +62,7 @@ export function App() {
   const [reportError, setReportError] = useState<string | null>(null);
   const started = useRef(false);
   const reportRequestId = useRef(0);
+  const navigationEpoch = useRef(0);
 
   const loadBootstrap = useCallback(async () => {
     setBootstrapLoading(true);
@@ -83,6 +84,7 @@ export function App() {
   }, [loadBootstrap]);
 
   const goDashboard = useCallback(() => {
+    navigationEpoch.current += 1;
     reportRequestId.current += 1;
     setNavigation({ screen: "dashboard" });
     setActiveReport(null);
@@ -104,6 +106,7 @@ export function App() {
   }, [goDashboard, navigation.screen]);
 
   const openReport = useCallback(async (summary: ReportSummary) => {
+    navigationEpoch.current += 1;
     const requestId = ++reportRequestId.current;
     setNavigation({ screen: "report-edit", reportId: summary.id });
     setActiveReport(null);
@@ -126,6 +129,7 @@ export function App() {
   }, [bootstrap, navigation, openReport]);
 
   const handleSaved = useCallback((saved: ReportResponse) => {
+    navigationEpoch.current += 1;
     setActiveReport(saved);
     setNavigation({ screen: "report-edit", reportId: saved.id });
     setBootstrap((current) => {
@@ -178,6 +182,7 @@ export function App() {
   if (!bootstrap) return null;
 
   if (navigation.screen === "report-create") {
+    const editorEpoch = navigationEpoch.current;
     return (
       <AppShell title="Новый отчёт" onBack={goDashboard}>
         <ReportEditor
@@ -188,14 +193,19 @@ export function App() {
           }}
           knownReportIds={bootstrap.reports.map((item) => item.id)}
           scheduleKinds={bootstrap.schedule_kinds}
-          onSaved={handleSaved}
-          onDeleted={handleDeleted}
+          onSaved={(saved) => {
+            if (navigationEpoch.current === editorEpoch) handleSaved(saved);
+          }}
+          onDeleted={(reportId) => {
+            if (navigationEpoch.current === editorEpoch) handleDeleted(reportId);
+          }}
         />
       </AppShell>
     );
   }
 
   if (navigation.screen === "report-edit") {
+    const editorEpoch = navigationEpoch.current;
     return (
       <AppShell title="Настройка отчёта" onBack={goDashboard}>
         {reportLoading ? <div className="screen-state" role="status"><span className="loader" />Загружаем отчёт…</div> : null}
@@ -214,8 +224,12 @@ export function App() {
               timezone: bootstrap.user.timezone,
             }}
             scheduleKinds={bootstrap.schedule_kinds}
-            onSaved={handleSaved}
-            onDeleted={handleDeleted}
+            onSaved={(saved) => {
+              if (navigationEpoch.current === editorEpoch) handleSaved(saved);
+            }}
+            onDeleted={(reportId) => {
+              if (navigationEpoch.current === editorEpoch) handleDeleted(reportId);
+            }}
           />
         ) : null}
       </AppShell>
@@ -238,8 +252,14 @@ export function App() {
     <AppShell title="Мои отчёты">
       <Dashboard
         reports={bootstrap.reports}
-        onCreate={() => setNavigation({ screen: "report-create" })}
-        onCredentials={() => setNavigation({ screen: "credentials" })}
+        onCreate={() => {
+          navigationEpoch.current += 1;
+          setNavigation({ screen: "report-create" });
+        }}
+        onCredentials={() => {
+          navigationEpoch.current += 1;
+          setNavigation({ screen: "credentials" });
+        }}
         onOpenReport={(summary) => void openReport(summary)}
       />
     </AppShell>

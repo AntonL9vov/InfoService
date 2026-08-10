@@ -181,4 +181,69 @@ describe("App dashboard and navigation", () => {
     await act(async () => { resolveSecond?.(secondReport); });
     expect(await screen.findByDisplayValue("AI weekly")).not.toBeNull();
   });
+
+  it("does not reopen a created report when save completes after BackButton", async () => {
+    const created = {
+      ...report,
+      id: "report-new",
+      name: "Новый отчёт",
+      categories: [],
+      custom_instruction: null,
+    };
+    let resolveCreate: ((value: typeof created) => void) | undefined;
+    mockRequest
+      .mockResolvedValueOnce({ ...bootstrap, reports: [] })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveCreate = resolve; }));
+    render(<App />);
+    await screen.findByRole("heading", { name: "Мои отчёты" });
+    fireEvent.click(screen.getByRole("button", { name: "Создать отчёт" }));
+    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Новый отчёт" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    backButton.emitClick();
+    fireEvent.click(await screen.findByRole("button", { name: "API-ключи" }));
+    await act(async () => { resolveCreate?.(created); });
+
+    expect(screen.getByRole("heading", { name: "API-ключи" })).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "Настройка отчёта" })).toBeNull();
+  });
+
+  it("does not reopen an edited report when save completes after BackButton", async () => {
+    const saved = { ...report, name: "Поздний ответ" };
+    let resolveSave: ((value: typeof saved) => void) | undefined;
+    mockRequest
+      .mockResolvedValueOnce(bootstrap)
+      .mockResolvedValueOnce(report)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /AI daily/ }));
+    await screen.findByDisplayValue("AI daily");
+    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Поздний ответ" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    backButton.emitClick();
+    fireEvent.click(await screen.findByRole("button", { name: "API-ключи" }));
+    await act(async () => { resolveSave?.(saved); });
+
+    expect(screen.getByRole("heading", { name: "API-ключи" })).not.toBeNull();
+  });
+
+  it("does not force dashboard when delete completes after BackButton", async () => {
+    let resolveDelete: (() => void) | undefined;
+    mockRequest
+      .mockResolvedValueOnce(bootstrap)
+      .mockResolvedValueOnce(report)
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveDelete = resolve; }));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /AI daily/ }));
+    await screen.findByDisplayValue("AI daily");
+    fireEvent.click(screen.getByRole("button", { name: "Удалить отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+
+    backButton.emitClick();
+    fireEvent.click(await screen.findByRole("button", { name: "API-ключи" }));
+    await act(async () => { resolveDelete?.(); });
+
+    expect(screen.getByRole("heading", { name: "API-ключи" })).not.toBeNull();
+  });
 });
