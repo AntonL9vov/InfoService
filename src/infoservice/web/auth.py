@@ -56,7 +56,7 @@ def validate_init_data(
         language_code = telegram_user.get("language_code")
         if type(user_id) is not int or (language_code is not None and not isinstance(language_code, str)):
             raise ValueError
-    except (KeyError, TypeError, ValueError, UnicodeError):
+    except (KeyError, OSError, OverflowError, TypeError, ValueError, UnicodeError):
         raise InvalidTelegramInitData("Telegram authorization is invalid") from None
 
     return TelegramIdentity(user_id=user_id, language_code=language_code)
