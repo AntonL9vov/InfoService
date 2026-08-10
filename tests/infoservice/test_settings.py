@@ -56,3 +56,21 @@ def test_mini_app_settings_parse_http_urls(monkeypatch, valid_env):
 
     assert settings.mini_app_url == AnyHttpUrl("https://infoservice.pages.dev/app")
     assert settings.mini_app_origin == AnyHttpUrl("https://infoservice.pages.dev/")
+
+
+@pytest.mark.parametrize(
+    "mini_app_origin",
+    [
+        "https://infoservice.pages.dev/mini-app",
+        "https://infoservice.pages.dev/?tenant=1",
+        "https://infoservice.pages.dev/#fragment",
+        "https://user:password@infoservice.pages.dev",
+    ],
+)
+def test_mini_app_origin_rejects_url_components_that_are_not_browser_origins(
+    monkeypatch, valid_env, mini_app_origin
+):
+    monkeypatch.setenv("MINI_APP_ORIGIN", mini_app_origin)
+
+    with pytest.raises(ValidationError, match="MINI_APP_ORIGIN must be an origin URL"):
+        Settings()

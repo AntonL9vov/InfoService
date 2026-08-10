@@ -15,6 +15,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     if resolved.mini_app_origin:
+        # Starlette also includes CORS-safelisted headers in preflight responses.
         app.add_middleware(
             CORSMiddleware,
             allow_origins=[str(resolved.mini_app_origin).rstrip("/")],

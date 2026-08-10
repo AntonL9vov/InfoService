@@ -40,6 +40,8 @@ def test_cors_allows_only_configured_pages_origin():
     assert allowed.headers["access-control-allow-origin"] == "https://infoservice.pages.dev"
     assert "access-control-allow-credentials" not in allowed.headers
     assert allowed.headers["access-control-allow-methods"] == "GET, POST, PATCH, PUT, DELETE, OPTIONS"
+    # Starlette adds CORS-safelisted headers; only the three application headers
+    # configured in create_app are Authorization, Content-Type, and ngrok's header.
     assert allowed.headers["access-control-allow-headers"] == (
         "Accept, Accept-Language, Authorization, Content-Language, Content-Type, "
         "ngrok-skip-browser-warning"

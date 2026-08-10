@@ -28,6 +28,21 @@ class Settings(BaseSettings):
     mini_app_origin: AnyHttpUrl | None = None
     telegram_init_data_max_age_seconds: int = 3600
 
+    @field_validator("mini_app_origin")
+    @classmethod
+    def validate_mini_app_origin(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
+        if value is None:
+            return value
+        if (
+            value.path not in ("", "/")
+            or value.query is not None
+            or value.fragment is not None
+            or value.username is not None
+            or value.password is not None
+        ):
+            raise ValueError("MINI_APP_ORIGIN must be an origin URL")
+        return value
+
     @field_validator("app_encryption_key")
     @classmethod
     def validate_app_encryption_key(cls, value: SecretStr) -> SecretStr:
