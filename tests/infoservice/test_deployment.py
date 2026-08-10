@@ -151,6 +151,50 @@ def test_home_server_guide_documents_private_runner_and_recovery_contract():
     )
 
 
+def test_home_server_guide_provisions_protected_env_before_first_edit():
+    guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+
+    provisioning = guide.index(
+        'if ! id -u infoservice-deploy >/dev/null 2>&1; then'
+    )
+    protected_file = guide.index(
+        'if ! sudo test -e /etc/infoservice/infoservice.env; then'
+    )
+    first_edit = guide.index("sudoedit /etc/infoservice/infoservice.env")
+    first_use = guide.index("NGROK_AUTHTOKEN=replace-with-ngrok-token")
+    assert provisioning < protected_file < first_edit < first_use
+    useradd_commands = re.findall(r"sudo useradd [^\n]* infoservice-deploy", guide)
+    assert len(useradd_commands) == 1
+    assert "--user-group" in useradd_commands[0]
+    assert "cat /etc/infoservice/infoservice.env" not in guide
+    assert "printenv" not in guide
+
+
+def test_home_server_guide_production_compose_uses_protected_env():
+    guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+    production = guide.split("## 6. Запустить сервис", 1)[1]
+    bash_blocks = re.findall(r"```bash\n(.*?)\n```", production, re.DOTALL)
+    compose_commands: list[tuple[str, str]] = []
+
+    for block in bash_blocks:
+        normalized = re.sub(r"\\\n\s*", " ", block)
+        for line in normalized.splitlines():
+            if "docker compose" in line and not line.lstrip().startswith("#"):
+                compose_commands.append((block, line))
+
+    assert compose_commands
+    for block, command in compose_commands:
+        assert "--env-file /etc/infoservice/infoservice.env" in command
+        assert (
+            "ENV_FILE=/etc/infoservice/infoservice.env" in command
+            or "export ENV_FILE=/etc/infoservice/infoservice.env" in block
+        )
+
+    first_start = production.split("## 7.", 1)[0]
+    assert "sudo -iu infoservice-deploy bash -lc" in first_start
+    assert "--file /opt/infoservice/docker-compose.yml" in first_start
+
+
 def test_home_server_guide_documents_server_only_operations_compose_file():
     guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
     section_13 = guide.split("## 13. Автоматический и ручной деплой", 1)[1].split(

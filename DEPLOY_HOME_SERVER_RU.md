@@ -65,6 +65,39 @@ git branch --show-current
 git pull --ff-only
 ```
 
+### 3.1. Заранее подготовить production-пользователя и защищённый env
+
+Репозиторий продолжает обновлять фактический администратор, который выполнил
+`git clone`. Контейнеры и CI/CD запускаются от отдельного
+`infoservice-deploy`. Следующий блок можно безопасно выполнять повторно: он не
+стирает уже заполненный env-файл.
+
+```bash
+if ! id -u infoservice-deploy >/dev/null 2>&1; then
+  sudo useradd --create-home --user-group --shell /bin/bash infoservice-deploy
+fi
+sudo usermod -aG docker infoservice-deploy
+sudo install -d -m 0750 -o infoservice-deploy -g infoservice-deploy \
+  /etc/infoservice /opt/infoservice/backups /opt/actions-runner
+sudo chgrp infoservice-deploy /opt/infoservice
+sudo chmod 0770 /opt/infoservice
+
+if ! sudo test -e /etc/infoservice/infoservice.env; then
+  sudo install -m 0600 -o infoservice-deploy -g infoservice-deploy \
+    /dev/null /etc/infoservice/infoservice.env
+else
+  sudo chown infoservice-deploy:infoservice-deploy \
+    /etc/infoservice/infoservice.env
+  sudo chmod 0600 /etc/infoservice/infoservice.env
+fi
+```
+
+Каталог checkout остаётся у фактического администратора; групповая запись в его
+корень нужна deploy-пользователю только для operations Compose-файла и backup.
+Production-секреты существуют только в
+`/etc/infoservice/infoservice.env`, принадлежат `infoservice-deploy` и имеют
+режим `0600`.
+
 ## 4. Создать Telegram-бота и подготовить секреты
 
 1. Откройте [@BotFather](https://t.me/BotFather) в Telegram.
@@ -88,15 +121,20 @@ git pull --ff-only
 
 Пользователи вводят свои ключи DeepSeek в личном чате с ботом. Общий `DEEPSEEK_API_KEY` на сервере не нужен.
 
-## 5. Создать `.env`
+## 5. Заполнить защищённый production env
 
-В каталоге проекта:
+Один раз заполните уже созданный файл безопасными значениями из шаблона, не
+перезаписывая его при повторном выполнении:
 
 ```bash
-cd /opt/infoservice
-cp .env.example .env
-chmod 600 .env
-nano .env
+sudo -iu infoservice-deploy bash -lc '
+  set -Eeuo pipefail
+  if [[ ! -s /etc/infoservice/infoservice.env ]]; then
+    cp /opt/infoservice/.env.example /etc/infoservice/infoservice.env
+  fi
+  chmod 0600 /etc/infoservice/infoservice.env
+'
+sudoedit /etc/infoservice/infoservice.env
 ```
 
 Заполните минимум эти значения. Значение после `POSTGRES_PASSWORD=` и пароль внутри `DATABASE_URL` должны быть **абсолютно одинаковыми**:
@@ -118,10 +156,21 @@ ENABLE_TWITTER=false
 ENABLE_OPENBB=false
 ```
 
-Никогда не отправляйте `.env`, `APP_ENCRYPTION_KEY`, токен BotFather или резервную копию базы в GitHub/Telegram.
+Никогда не отправляйте production env, `APP_ENCRYPTION_KEY`, токен BotFather
+или резервную копию базы в GitHub/Telegram. Production-команды ниже не читают
+`/opt/infoservice/.env`: они одновременно передают
+`--env-file /etc/infoservice/infoservice.env` для Compose interpolation и
+`ENV_FILE=/etc/infoservice/infoservice.env` для `env_file` контейнеров.
 
-Для CI/CD итоговый файл переносится в
-`/etc/infoservice/infoservice.env`; checkout runner не содержит `.env`.
+`.env.example` — только безопасный шаблон. Файл `.env` в checkout допустим
+только для локальной разработки, не на production-сервере:
+
+```bash
+# Только локальная разработка, не production.
+cp .env.example .env
+chmod 0600 .env
+ENV_FILE=.env.example docker compose --env-file .env.example config --quiet
+```
 
 ### 5.1. Получить постоянный ngrok-домен для API
 
@@ -189,16 +238,18 @@ MINI_APP_ORIGIN=https://replace.pages.dev
 
 `MINI_APP_URL` и `MINI_APP_ORIGIN` должны быть одним и тем же **точным origin**
 полученного production Pages URL: схема `https`, hostname, без пути, query,
-fragment и завершающего `/`. Файл должен принадлежать `infoservice-deploy` и
-иметь режим `0600`, как в разделе 11. Не копируйте настоящий
+fragment и завершающего `/`. Файл уже принадлежит `infoservice-deploy` и имеет
+режим `0600` согласно разделу 3.1. Не копируйте настоящий
 `NGROK_AUTHTOKEN` в `.env.example`, рабочий checkout, GitHub или чат.
 
-Push в `main` запустит deployment из раздела 13. После него настройте меню в
+Выполните первый запуск из раздела 6. Затем настройте меню в
 [@BotFather](https://t.me/BotFather): выполните `/setmenubutton`, выберите бота,
 задайте текст кнопки и укажите тот же `https://<project>.pages.dev`. Кнопка,
 которую сам бот показывает после `/start`, получает этот же Pages URL из
 `MINI_APP_URL`. **Ни BotFather, ни кнопка бота никогда не должны использовать
-ngrok URL:** ngrok предназначен только для API, а не для HTML Mini App.
+ngrok URL:** ngrok предназначен только для API, а не для HTML Mini App. После
+настройки CI/CD каждый следующий push в `main` запускает deployment из раздела
+13.
 
 Благодаря этому первый переход пользователя идёт на Cloudflare Pages и не
 показывает промежуточную browser-warning страницу бесплатного ngrok. Браузерный
@@ -235,9 +286,17 @@ API domain.
 ## 6. Запустить сервис
 
 ```bash
-cd /opt/infoservice
-docker compose up -d --build
-docker compose ps
+sudo -iu infoservice-deploy bash -lc '
+  set -Eeuo pipefail
+  export ENV_FILE=/etc/infoservice/infoservice.env
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml \
+    up -d --build --remove-orphans --wait --wait-timeout 300
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml ps
+'
 ```
 
 Первый запуск собирает образ, запускает PostgreSQL и миграции, затем стартуют
@@ -246,11 +305,13 @@ docker compose ps
 Смотрите логи:
 
 ```bash
-docker compose logs -f bot
-docker compose logs -f web
-docker compose logs -f ngrok
-docker compose logs -f worker
-docker compose logs -f scheduler
+sudo -iu infoservice-deploy bash -lc '
+  export ENV_FILE=/etc/infoservice/infoservice.env
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml \
+    logs -f bot web ngrok worker scheduler
+'
 ```
 
 Когда всё готово, найдите бота в Telegram, откройте личный чат, нажмите `/start`, выберите часовой пояс и добавьте личный ключ DeepSeek. Создайте тестовый отчёт с одним RSS-источником и запустите его вручную.
@@ -260,14 +321,31 @@ docker compose logs -f scheduler
 Проверьте причину:
 
 ```bash
-docker compose logs migrate --tail=100
+sudo -iu infoservice-deploy bash -lc '
+  export ENV_FILE=/etc/infoservice/infoservice.env
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml logs migrate --tail=100
+'
 ```
 
-Ошибка `password authentication failed for user "infoservice"` означает, что значения `POSTGRES_PASSWORD` и `DATABASE_URL` не совпадают. Исправьте `.env`, затем **только если это первый запуск и в базе нет нужных данных**, пересоздайте пустой PostgreSQL volume:
+Ошибка `password authentication failed for user "infoservice"` означает, что
+значения `POSTGRES_PASSWORD` и `DATABASE_URL` не совпадают. Исправьте
+`/etc/infoservice/infoservice.env`, затем **только если это первый запуск и в
+базе нет нужных данных**, пересоздайте пустой PostgreSQL volume:
 
 ```bash
-docker compose down -v
-docker compose up -d --build
+sudo -iu infoservice-deploy bash -lc '
+  set -Eeuo pipefail
+  export ENV_FILE=/etc/infoservice/infoservice.env
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml down -v
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml \
+    up -d --build --remove-orphans --wait --wait-timeout 300
+'
 ```
 
 Команда с `-v` удаляет базу целиком. Никогда не выполняйте её после того, как в сервисе появились пользователи, отчёты или credentials.
@@ -284,13 +362,18 @@ ssh ваш_пользователь@100.x.y.z
 
 ## 8. Обновить сервис
 
-Перед обновлением сделайте резервную копию базы, затем:
+Checkout обновляет фактический администратор. Затем deploy-скрипт от
+`infoservice-deploy` сам создаёт обязательный backup работающей базы, сохраняет
+14 последних дампов и запускает Compose с защищённым env:
 
 ```bash
 cd /opt/infoservice
 git pull --ff-only
-docker compose up -d --build
-docker compose ps
+sudo -iu infoservice-deploy bash -lc '
+  cd /opt/infoservice
+  INFOSERVICE_ENV_FILE=/etc/infoservice/infoservice.env \
+    bash scripts/deploy.sh
+'
 ```
 
 Compose применит миграции до запуска основных процессов.
@@ -300,10 +383,22 @@ Compose применит миграции до запуска основных �
 Создать резервную копию:
 
 ```bash
-cd /opt/infoservice
-mkdir -p backups
-docker compose exec -T postgres pg_dump -U infoservice infoservice > "backups/infoservice-$(date +%F).sql"
+sudo -iu infoservice-deploy
+set -Eeuo pipefail
+export ENV_FILE=/etc/infoservice/infoservice.env
+compose() {
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml \
+    "$@"
+}
+mkdir -p /opt/infoservice/backups
+compose exec -T postgres pg_dump -U infoservice infoservice \
+  > "/opt/infoservice/backups/infoservice-$(date +%F).sql"
 ```
+
+Оставьте эту оболочку открытой: все последующие команды `compose` в разделе 9
+используют определённую выше функцию с обоими production env-механизмами.
 
 Храните копии вне этой машины в зашифрованном месте. В резервной базе находятся зашифрованные пользовательские ключи; для их расшифровки всё равно нужен `APP_ENCRYPTION_KEY`.
 
@@ -312,10 +407,9 @@ PostgreSQL доступен, обязательно сделайте отдел�
 что файл не пуст:
 
 ```bash
-docker compose ps
-mkdir -p backups
-safety_backup="backups/infoservice-pre-restore-$(date -u +%Y%m%dT%H%M%SZ).sql"
-docker compose exec -T postgres pg_dump -U infoservice infoservice \
+safety_backup="/opt/infoservice/backups/infoservice-pre-restore-$(date -u +%Y%m%dT%H%M%SZ).sql"
+compose ps
+compose exec -T postgres pg_dump -U infoservice infoservice \
   > "${safety_backup}.tmp" &&
   mv -- "${safety_backup}.tmp" "$safety_backup"
 test -s "$safety_backup"
@@ -326,9 +420,9 @@ test -s "$safety_backup"
 только PostgreSQL:
 
 ```bash
-docker compose stop bot scheduler worker
-docker compose up -d --wait --wait-timeout 300 postgres
-docker compose ps
+compose stop bot web ngrok scheduler worker
+compose up -d --wait --wait-timeout 300 postgres
+compose ps
 ```
 
 SQL-дамп не очищает существующую схему. **Не импортируйте дамп в базу с
@@ -341,51 +435,62 @@ SQL-дамп не очищает существующую схему. **Не и�
 дождитесь готовности всех сервисов и проверьте их состояние:
 
 ```bash
-docker compose exec -T postgres \
+compose exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U infoservice -d infoservice \
-  < backups/имя-файла.sql
-docker compose up -d --wait --wait-timeout 300
-docker compose ps
+  < /opt/infoservice/backups/имя-файла.sql
+compose up -d --wait --wait-timeout 300
+compose ps
+exit
 ```
 
 ## 10. Частые команды
 
 ```bash
+sudo -iu infoservice-deploy
+export ENV_FILE=/etc/infoservice/infoservice.env
+compose() {
+  docker compose --project-name infoservice \
+    --env-file /etc/infoservice/infoservice.env \
+    --file /opt/infoservice/docker-compose.yml \
+    "$@"
+}
+
 # Статус контейнеров
-docker compose ps
+compose ps
 
 # Последние 200 строк всех логов
-docker compose logs --tail=200
+compose logs --tail=200
 
 # Перезапустить только worker
-docker compose restart worker
+compose restart worker
 
 # Остановить всё, сохранив базу в Docker volume
-docker compose down
+compose down
 
-# Проверить конфигурацию Compose без запуска
-ENV_FILE=.env.example docker compose config --quiet
+# Проверить production-конфигурацию без запуска и без вывода секретов
+compose config --quiet
+exit
 ```
 
 Не используйте `docker compose down -v`, если не хотите удалить PostgreSQL volume и все данные.
 
 ## 11. Подготовить production-файлы для CI/CD
 
-До регистрации runner репозиторий должен быть приватным. На сервере создайте
-отдельного deploy-пользователя и постоянные каталоги:
+До регистрации runner репозиторий должен быть приватным. Deploy-пользователь,
+постоянные каталоги и env-файл уже идемпотентно подготовлены в разделе 3.1; не
+создавайте и особенно не обнуляйте env повторно. Проверьте только владельца и
+права, не выводя содержимое:
 
 ```bash
-sudo useradd --create-home --shell /bin/bash infoservice-deploy
-sudo usermod -aG docker infoservice-deploy
-sudo install -d -m 0750 -o infoservice-deploy -g infoservice-deploy \
-  /etc/infoservice /opt/infoservice /opt/infoservice/backups /opt/actions-runner
-sudo install -m 0600 -o infoservice-deploy -g infoservice-deploy \
-  /dev/null /etc/infoservice/infoservice.env
-sudoedit /etc/infoservice/infoservice.env
+id infoservice-deploy
+sudo stat -c '%U:%G %a %n' /etc/infoservice/infoservice.env
+sudo -u infoservice-deploy test -r /etc/infoservice/infoservice.env
 ```
 
-Перенесите в этот файл значения из раздела 5. Не добавляйте production-секреты
-в GitHub Secrets: deploy читает их непосредственно на сервере.
+Ожидаются владелец и группа `infoservice-deploy`, режим `600`. При отклонении
+повторите безопасный блок из раздела 3.1; он сохраняет существующее содержимое.
+Не добавляйте production-секреты в GitHub Secrets: deploy читает их
+непосредственно на сервере.
 
 Перед каждой попыткой запуска deployment, после обязательного backup уже
 работающей базы (если он требуется), скрипт атомарно обновляет
@@ -456,7 +561,8 @@ Push в `main` сначала выполняет тесты на GitHub-hosted r
 Во время deploy runner использует:
 
 ```bash
-docker compose --project-name infoservice \
+ENV_FILE=/etc/infoservice/infoservice.env \
+  docker compose --project-name infoservice \
   --env-file /etc/infoservice/infoservice.env \
   up -d --build --remove-orphans --wait --wait-timeout 300
 ```
