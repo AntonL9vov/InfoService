@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from src.infoservice.db.models import Report
+from src.infoservice.db.repositories.reports import CreateReport, UNSET, UpdateReport
 
 from .source_forms import SourceFormDefinition
 
@@ -35,3 +39,111 @@ class BootstrapResponse(BaseModel):
     source_forms: list[SourceFormDefinition]
     schedule_kinds: list[str]
     deepseek: DeepSeekCredentialStatus
+
+
+class ReportCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    enabled: bool = True
+    language: Literal["ru", "en"] = "en"
+    lookback_hours: int = Field(default=24, ge=1)
+    ai_score_threshold: float = Field(default=7.0, ge=0, le=10)
+    max_items: int = Field(default=10, ge=1, le=30)
+    categories: list[str] = Field(default_factory=list)
+    exclusions: list[str] = Field(default_factory=list)
+    custom_instruction: str | None = Field(default=None, max_length=2000)
+    schedule_kind: Literal["daily", "weekdays", "weekly", "cron"] = "daily"
+    schedule_value: str = Field(default="09:00", min_length=1, max_length=128)
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+
+    def to_domain(self, *, timezone_name: str, next_run_at: datetime | None) -> CreateReport:
+        return CreateReport(
+            name=self.name,
+            enabled=self.enabled,
+            language=self.language,
+            lookback_hours=self.lookback_hours,
+            ai_score_threshold=self.ai_score_threshold,
+            max_items=self.max_items,
+            categories=self.categories,
+            exclusions=self.exclusions,
+            custom_instruction=self.custom_instruction,
+            schedule_kind=self.schedule_kind,
+            schedule_value=self.schedule_value,
+            timezone=timezone_name,
+            next_run_at=next_run_at,
+        )
+
+
+class ReportUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    enabled: bool | None = None
+    language: Literal["ru", "en"] | None = None
+    lookback_hours: int | None = Field(default=None, ge=1)
+    ai_score_threshold: float | None = Field(default=None, ge=0, le=10)
+    max_items: int | None = Field(default=None, ge=1, le=30)
+    categories: list[str] | None = None
+    exclusions: list[str] | None = None
+    custom_instruction: str | None = Field(default=None, max_length=2000)
+    schedule_kind: Literal["daily", "weekdays", "weekly", "cron"] | None = None
+    schedule_value: str | None = Field(default=None, min_length=1, max_length=128)
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+
+    def to_domain(
+        self,
+        *,
+        schedule_recomputed: bool,
+        effective_enabled: bool,
+        next_run_at: datetime | None,
+    ) -> UpdateReport:
+        return UpdateReport(
+            name=self.name,
+            enabled=effective_enabled if schedule_recomputed else self.enabled,
+            language=self.language,
+            lookback_hours=self.lookback_hours,
+            ai_score_threshold=self.ai_score_threshold,
+            max_items=self.max_items,
+            categories=self.categories,
+            exclusions=self.exclusions,
+            custom_instruction=(
+                self.custom_instruction if "custom_instruction" in self.model_fields_set else UNSET
+            ),
+            schedule_kind=self.schedule_kind,
+            schedule_value=self.schedule_value,
+            timezone=self.timezone,
+            next_run_at=next_run_at,
+        )
+
+
+class ReportResponse(BaseModel):
+    id: UUID
+    name: str
+    enabled: bool
+    language: str
+    lookback_hours: int
+    ai_score_threshold: float
+    max_items: int
+    categories: list[str]
+    exclusions: list[str]
+    custom_instruction: str | None
+    schedule_kind: str
+    schedule_value: str
+    timezone: str | None
+    next_run_at: datetime | None
+
+    @classmethod
+    def from_report(cls, report: Report) -> ReportResponse:
+        return cls(
+            id=report.id,
+            name=report.name,
+            enabled=report.enabled,
+            language=report.language,
+            lookback_hours=report.lookback_hours,
+            ai_score_threshold=report.ai_score_threshold,
+            max_items=report.max_items,
+            categories=report.categories,
+            exclusions=report.exclusions,
+            custom_instruction=report.custom_instruction,
+            schedule_kind=report.schedule_kind,
+            schedule_value=report.schedule_value,
+            timezone=report.timezone,
+            next_run_at=report.next_run_at,
+        )

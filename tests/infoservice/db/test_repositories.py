@@ -4,7 +4,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.infoservice.db.repositories.reports import CreateReport, ReportRepository
+from src.infoservice.db.repositories.reports import CreateReport, ReportRepository, UpdateReport
 from src.infoservice.db.repositories.users import UserRepository
 from src.infoservice.errors import Conflict, LimitExceeded, NotFound
 
@@ -39,6 +39,23 @@ async def test_report_limit_is_enforced(report_repo, user_a):
 
     with pytest.raises(LimitExceeded, match="5"):
         await report_repo.create(user_a.id, CreateReport(name="R6"))
+
+
+@pytest.mark.asyncio
+async def test_report_update_can_explicitly_clear_custom_instruction(report_repo, user_a):
+    """Treating explicit None as an omitted update would make instructions impossible to clear."""
+    report = await report_repo.create(
+        user_a.id,
+        CreateReport(name="AI", custom_instruction="Keep this only until cleared"),
+    )
+
+    updated = await report_repo.update(
+        report.id,
+        user_a.id,
+        UpdateReport(custom_instruction=None),
+    )
+
+    assert updated.custom_instruction is None
 
 
 @pytest.mark.asyncio

@@ -11,6 +11,13 @@ from src.infoservice.db.models import Report, Source, User
 from src.infoservice.errors import LimitExceeded, NotFound
 
 
+class _Unset:
+    pass
+
+
+UNSET = _Unset()
+
+
 @dataclass(frozen=True, slots=True)
 class CreateReport:
     name: str
@@ -38,7 +45,7 @@ class UpdateReport:
     max_items: int | None = None
     categories: list[str] | None = None
     exclusions: list[str] | None = None
-    custom_instruction: str | None = None
+    custom_instruction: str | None | _Unset = UNSET
     schedule_kind: str | None = None
     schedule_value: str | None = None
     timezone: str | None = None
@@ -85,8 +92,13 @@ class ReportRepository:
         report = await self.get_owned(report_id, user_id)
         for field in fields(data):
             value = getattr(data, field.name)
-            if value is not None:
+            if field.name == "custom_instruction":
+                if value is not UNSET:
+                    setattr(report, field.name, value)
+            elif value is not None:
                 setattr(report, field.name, value)
+        if data.enabled is False:
+            report.next_run_at = None
         await self.session.flush()
         return report
 

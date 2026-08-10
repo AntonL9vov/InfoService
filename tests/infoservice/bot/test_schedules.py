@@ -24,6 +24,50 @@ def test_custom_instruction_is_limited_to_2000_characters(prompt):
         assert rules.validate_custom_instruction(prompt) == prompt
 
 
+@pytest.mark.asyncio
+async def test_dash_explicitly_clears_custom_instruction(monkeypatch):
+    """Leaving the new update sentinel at its default would break the bot's dash-to-clear flow."""
+    updates = []
+    report_id = uuid4()
+
+    class Repository:
+        def __init__(self, session):
+            pass
+
+        async def update(self, _report_id, _user_id, update):
+            updates.append(update)
+
+    class State:
+        async def get_data(self):
+            return {
+                "report_id": str(report_id),
+                "threshold": "7",
+                "max_items": "10",
+                "language": "ru",
+                "lookback": "24",
+                "categories": "AI",
+                "exclusions": "spam",
+            }
+
+        async def clear(self):
+            pass
+
+    class Message:
+        text = "-"
+
+        async def answer(self, _text):
+            pass
+
+    monkeypatch.setattr(rules, "ReportRepository", Repository)
+
+    await rules.save_custom_instruction(
+        Message(), State(), object(), SimpleNamespace(id="owner")
+    )
+
+    assert len(updates) == 1
+    assert updates[0].custom_instruction is None
+
+
 def test_schedule_uses_schedule_spec_for_cron_validation():
     assert schedules.make_schedule_spec("cron", "0 * * * *", "UTC").expression == "0 * * * *"
     with pytest.raises(ValueError):
