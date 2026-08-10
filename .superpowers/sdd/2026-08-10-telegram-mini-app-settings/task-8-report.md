@@ -308,3 +308,109 @@ async regression tests.
   five-field numeric/name syntax used by the editor and backend tests. Exotic
   croniter extensions are rejected client-side rather than approximated.
 - No E2E scenarios were added or run, per the Task 8 boundary.
+
+## Controller Fix round 2
+
+The remaining ambiguous-create recovery gaps were closed without changing the
+existing navigation epoch, mutation lock, delete recovery, or validation:
+
+- Every save callback, including a Telegram callback captured before the
+  original POST, now reads the submitted-draft ref synchronously. Once status
+  0 makes creation uncertain, no stale closure can issue another POST after
+  the mutation lock is released.
+- Editing any report field while creation is uncertain preserves the
+  `Проверить ещё раз` notice and action. Reconciliation continues to compare
+  candidates with the originally submitted normalized draft held in the ref,
+  never the subsequently edited UI draft.
+
+### Controller Fix round 2 RED evidence
+
+Command:
+
+```sh
+cd frontend && npm test -- --run src/features/reports/ReportEditor.test.tsx -t "stale pre-POST|keeps ambiguous-create"
+```
+
+Observed exit 1 before implementation:
+
+```text
+Test Files  1 failed (1)
+Tests       2 failed | 33 skipped (35)
+```
+
+The stale Telegram callback produced four requests instead of the expected
+single POST plus one bootstrap GET, proving it sent a second POST and a second
+reconciliation. Editing the name removed the accessible
+`Проверить ещё раз` button entirely.
+
+A stricter preservation assertion then held the retry bootstrap GET pending:
+
+```sh
+cd frontend && npm test -- --run src/features/reports/ReportEditor.test.tsx -t "keeps ambiguous-create"
+```
+
+It exited 1 with `1 failed | 34 skipped (35)`, proving the action was also
+being hidden while reconciliation itself remained unresolved.
+
+### Controller Fix round 2 focused GREEN evidence
+
+The same focused command exited 0 after implementation:
+
+```text
+Test Files  1 passed (1)
+Tests       2 passed | 33 skipped (35)
+Duration    785ms
+```
+
+### Controller Fix round 2 final GREEN evidence
+
+Command:
+
+```sh
+cd frontend && npm test && npm run typecheck && npm run build && git diff --check
+```
+
+Observed exit 0:
+
+```text
+Test Files  5 passed (5)
+Tests       56 passed (56)
+tsc -b --pretty false
+vite v8.2.1 building client environment for production...
+✓ 23 modules transformed.
+✓ built in 100ms
+```
+
+`git diff --check` also exited 0.
+
+### Controller Fix round 2 documentation evidence
+
+Context7 resolved React and queried the current React 19.2.7 documentation
+(`/react/react/v19.2.7`) for mutable refs read at event invocation time and
+stale callback behavior. The implementation follows that documented pattern:
+the delayed Telegram callback reads `uncertainCreateDraft.current` rather than
+depending only on render-time state captured by its closure.
+
+### Controller Fix round 2 self-review
+
+- The ref-backed guard is checked before acquiring the mutation lock or
+  building/sending a payload. The ref is populated before the original save's
+  `finally` releases that lock and is cleared only on authoritative adoption
+  or editor replacement/navigation.
+- The native disabled state and Telegram MainButton state remain driven by
+  `createUncertain`; the ref is the independent synchronous safety invariant.
+- All field edits routed through `update`, plus schedule-kind changes, preserve
+  the unresolved reconciliation notice. Other transient save/delete notices
+  still clear normally on edits.
+- The reconciliation regression submits `Исходный черновик`, edits the visible
+  field afterward, then adopts only the matching original server candidate.
+  It asserts one POST total and the expected bootstrap/candidate GET sequence.
+- No dependency, lockfile, backend, deployment, router, source editor,
+  credential editor, or E2E change was introduced.
+
+### Controller Fix round 2 concerns
+
+- While an ambiguous create remains unresolved, further edits are retained in
+  the visible draft but are intentionally not eligible for POST; authoritative
+  reconciliation or leaving the editor is required first.
+- No E2E scenarios were added or run, per the Task 8 boundary.

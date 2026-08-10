@@ -334,6 +334,94 @@ describe("ReportEditor", () => {
     expect(input("Название").value).toBe("Новый отчёт");
   });
 
+  it("blocks a stale pre-POST Telegram callback after an ambiguous create", async () => {
+    let listener: (() => void) | undefined;
+    window.Telegram = {
+      WebApp: {
+        initData: "signed",
+        MainButton: {
+          onClick: vi.fn((next: () => void) => { listener = next; }),
+          offClick: vi.fn(),
+        },
+        ready: vi.fn(),
+        expand: vi.fn(),
+      },
+    };
+    mockRequest.mockImplementation((path: string, request?: RequestInit) => {
+      if (path === "/api/v1/reports" && request?.method === "POST") {
+        return Promise.reject(new ApiError(0, "network_error", "Не удалось выполнить запрос."));
+      }
+      if (path === "/api/v1/bootstrap") {
+        return Promise.reject(new ApiError(503, "unavailable", "Сервис недоступен"));
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(
+      <ReportEditor
+        report={null}
+        defaults={{ language: "ru", timezone: "Europe/Moscow" }}
+        onSaved={vi.fn()}
+      />,
+    );
+    fireEvent.change(input("Название"), { target: { value: "Новый отчёт" } });
+    const staleSave = listener;
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await screen.findByRole("button", { name: "Проверить ещё раз" });
+
+    staleSave?.();
+
+    await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(2));
+    expect(mockRequest.mock.calls.filter(([path, request]) => (
+      path === "/api/v1/reports" && (request as RequestInit | undefined)?.method === "POST"
+    ))).toHaveLength(1);
+    expect(mockRequest.mock.calls.slice(1).every(([path, request]) => (
+      path === "/api/v1/bootstrap" && request === undefined
+    ))).toBe(true);
+  });
+
+  it("keeps ambiguous-create reconciliation available after draft edits and matches the submitted draft", async () => {
+    const created = {
+      ...reportFixture,
+      id: "report-new",
+      name: "Исходный черновик",
+      categories: [],
+      exclusions: [],
+      custom_instruction: null,
+    };
+    let resolveRetryBootstrap: ((value: { reports: Array<{ id: string }> }) => void) | undefined;
+    mockRequest
+      .mockRejectedValueOnce(new ApiError(0, "network_error", "Не удалось выполнить запрос."))
+      .mockResolvedValueOnce({ reports: [] })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRetryBootstrap = resolve; }))
+      .mockResolvedValueOnce(created);
+    const onSaved = vi.fn();
+    render(
+      <ReportEditor
+        report={null}
+        defaults={{ language: "ru", timezone: "Europe/Moscow" }}
+        onSaved={onSaved}
+      />,
+    );
+    fireEvent.change(input("Название"), { target: { value: "Исходный черновик" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await screen.findByRole("button", { name: "Проверить ещё раз" });
+
+    fireEvent.change(input("Название"), { target: { value: "Изменено после сбоя" } });
+    const reconcile = screen.getByRole("button", { name: "Проверить ещё раз" });
+    fireEvent.click(reconcile);
+    expect(screen.getByRole("button", { name: "Проверить ещё раз" })).not.toBeNull();
+    await act(async () => { resolveRetryBootstrap?.({ reports: [{ id: "report-new" }] }); });
+
+    expect(await screen.findByText("Сохранено")).not.toBeNull();
+    expect(input("Название").value).toBe("Исходный черновик");
+    expect(onSaved).toHaveBeenCalledWith(created);
+    expect(mockRequest.mock.calls.filter(([path, request]) => (
+      path === "/api/v1/reports" && (request as RequestInit | undefined)?.method === "POST"
+    ))).toHaveLength(1);
+    expect(mockRequest).toHaveBeenNthCalledWith(3, "/api/v1/bootstrap");
+    expect(mockRequest).toHaveBeenNthCalledWith(4, "/api/v1/reports/report-new");
+  });
+
   it("uses an atomic lock for rapid native and Telegram saves", async () => {
     let listener: (() => void) | undefined;
     let resolveSave: ((value: ReportResponse) => void) | undefined;

@@ -316,6 +316,14 @@ export function ReportEditor({
   const valid = Object.keys(clientErrors).length === 0;
   const dirty = Object.keys(patchPayload(snapshot, draft)).length > 0;
 
+  const clearTransientNotice = useCallback(() => {
+    setNotice((current) => (
+      current?.action === "reconcile-create" && uncertainCreateDraft.current
+        ? current
+        : null
+    ));
+  }, []);
+
   const update = useCallback(<K extends keyof ReportDraft>(key: K, value: ReportDraft[K]) => {
     setDraft((current) => ({ ...current, [key]: value }));
     setTouched((current) => ({ ...current, [key]: true }));
@@ -324,8 +332,8 @@ export function ReportEditor({
       delete next[key];
       return next;
     });
-    setNotice(null);
-  }, []);
+    clearTransientNotice();
+  }, [clearTransientNotice]);
 
   const adoptSaved = useCallback((saved: ReportResponse) => {
     adoptedFingerprint.current = JSON.stringify(saved);
@@ -385,7 +393,6 @@ export function ReportEditor({
     const submitted = uncertainCreateDraft.current;
     if (!submitted || reconciliationLock.current || mutationLock.current) return;
     reconciliationLock.current = true;
-    setNotice(null);
     try {
       const reconciled = await reconcileCreatedAfterNetworkFailure(submitted);
       if (!reconciled) {
@@ -402,7 +409,7 @@ export function ReportEditor({
 
   const save = useCallback(async () => {
     setAttempted(true);
-    if (!valid || !dirty || saving || deleting || confirmDelete || createUncertain || mutationLock.current) return;
+    if (!valid || !dirty || saving || deleting || confirmDelete || createUncertain || uncertainCreateDraft.current || mutationLock.current) return;
     mutationLock.current = "save";
     const submitted = normalizeDraft(draft);
     const payload = serverReport ? patchPayload(snapshot, submitted) : submitted;
@@ -504,7 +511,7 @@ export function ReportEditor({
       delete next.schedule_value;
       return next;
     });
-    setNotice(null);
+    clearTransientNotice();
   };
 
   return (
