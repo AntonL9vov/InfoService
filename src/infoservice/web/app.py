@@ -6,6 +6,7 @@ from ..db.session import create_session_factory
 from ..llm.deepseek import DeepSeekVerifier
 from ..security.credentials import CredentialCipher
 from ..settings import Settings
+from .body_limit import RequestBodyLimitMiddleware
 from .errors import install_error_handlers
 from .routes import api_router
 
@@ -25,6 +26,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.deepseek_verifier = DeepSeekVerifier()
     install_error_handlers(app)
+
+    # Buffer and bound the body before FastAPI resolves request models or auth.
+    app.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_body_bytes=resolved.mini_app_max_request_body_bytes,
+    )
 
     if resolved.mini_app_origin:
         # Starlette also includes CORS-safelisted headers in preflight responses.

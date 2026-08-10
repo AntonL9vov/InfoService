@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
@@ -21,11 +21,16 @@ from src.models import (
     TelegramChannelConfig,
     TwitterConfig,
 )
-from src.url_security import validate_http_url
+from src.url_security import reject_environment_placeholders, validate_http_url
 
 
 _USERNAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_]{4,31}$")
 _GITHUB_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+_MAX_STRING_LIST_VALUES = 100
+LanguageValue = Annotated[str, Field(min_length=1, max_length=64)]
+KeywordValue = Annotated[str, Field(min_length=1, max_length=128)]
+TwitterUserValue = Annotated[str, Field(min_length=1, max_length=32)]
+TickerValue = Annotated[str, Field(min_length=1, max_length=32)]
 
 
 class StrictSourceInput(BaseModel):
@@ -42,6 +47,13 @@ class RSSInput(StrictSourceInput):
     enabled: bool = True
     category: str | None = Field(default=None, max_length=255)
     content_extractor: str | None = Field(default=None, max_length=128)
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def reject_untrusted_environment_placeholders(cls, value: object) -> object:
+        if isinstance(value, str):
+            reject_environment_placeholders(value)
+        return value
 
     @field_validator("url")
     @classmethod
@@ -230,8 +242,15 @@ class GDELTInput(StrictSourceInput):
 class OSSInsightInput(StrictSourceInput):
     enabled: bool = True
     period: Literal["past_24_hours", "past_28_days"] = "past_24_hours"
-    languages: list[str] = Field(default_factory=lambda: ["All", "Python", "TypeScript"], min_length=1)
-    keywords: list[str] = Field(default_factory=list)
+    languages: list[LanguageValue] = Field(
+        default_factory=lambda: ["All", "Python", "TypeScript"],
+        min_length=1,
+        max_length=_MAX_STRING_LIST_VALUES,
+    )
+    keywords: list[KeywordValue] = Field(
+        default_factory=list,
+        max_length=_MAX_STRING_LIST_VALUES,
+    )
     min_stars: int = Field(default=5, ge=0)
     max_items: int = Field(default=30, ge=1, le=100)
     category: str | None = Field(default=None, max_length=255)
@@ -254,7 +273,10 @@ class OSSInsightInput(StrictSourceInput):
 
 
 class TwitterInput(StrictSourceInput):
-    users: list[str] = Field(min_length=1)
+    users: list[TwitterUserValue] = Field(
+        min_length=1,
+        max_length=_MAX_STRING_LIST_VALUES,
+    )
     enabled: bool = True
     mode: Literal["apify", "playwright"] = "apify"
     fetch_limit: int = Field(default=10, ge=1, le=100)
@@ -279,7 +301,10 @@ class TwitterInput(StrictSourceInput):
 
 class OpenBBInput(StrictSourceInput):
     name: str = Field(min_length=1, max_length=255)
-    symbols: list[str] = Field(min_length=1)
+    symbols: list[TickerValue] = Field(
+        min_length=1,
+        max_length=_MAX_STRING_LIST_VALUES,
+    )
     enabled: bool = True
     provider: str = Field(default="yfinance", min_length=1, max_length=64)
     fetch_limit: int = Field(default=20, ge=1, le=100)

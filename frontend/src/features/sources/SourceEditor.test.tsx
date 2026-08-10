@@ -357,6 +357,7 @@ describe("SourceEditor", () => {
   });
 
   it("locks an ambiguous create to safe GET reconciliation", async () => {
+    const onBusyChange = vi.fn();
     mockRequest
       .mockRejectedValueOnce(new ApiError(0, "network_error", "Не удалось выполнить запрос."))
       .mockResolvedValueOnce([])
@@ -368,6 +369,7 @@ describe("SourceEditor", () => {
         knownSourceIds={["source-old"]}
         onSaved={vi.fn()}
         onCancel={vi.fn()}
+        onBusyChange={onBusyChange}
       />,
     );
     fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Python" } });
@@ -376,12 +378,14 @@ describe("SourceEditor", () => {
 
     expect(await screen.findByText(/Создание могло завершиться/)).not.toBeNull();
     expect((screen.getByRole("button", { name: "Отмена" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
     fireEvent.click(screen.getByRole("button", { name: "Проверить ещё раз" }));
 
     await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(3));
     expect(mockRequest.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toHaveLength(1);
     expect(mockRequest).toHaveBeenNthCalledWith(2, "/api/v1/reports/report-1/sources");
     expect(mockRequest).toHaveBeenNthCalledWith(3, "/api/v1/reports/report-1/sources");
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
   });
 
   it.each([

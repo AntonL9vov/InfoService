@@ -36,9 +36,9 @@ def _expand_env_vars(value: Any) -> Any:
     ``${MISSING}`` round-trips to ``${MISSING}`` and surfaces as a clear
     downstream error rather than a silent empty string.
 
-    This is intentionally identical to the behaviour ``RSSScraper`` uses
-    for RSS feed URLs, so a single ``${VAR}`` convention works everywhere
-    in the config (AI ``base_url``, feed URLs, webhook URLs, ...).
+    This boundary is only for operator-controlled file configuration.
+    Database/API source values are untrusted and must never select values
+    from the worker environment.
     """
     if isinstance(value, str):
         return _ENV_VAR_PATTERN.sub(

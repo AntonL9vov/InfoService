@@ -3,8 +3,6 @@
 import calendar
 import hashlib
 import logging
-import os
-import re
 from datetime import datetime, timezone
 from typing import List, Optional
 from email.utils import parsedate_to_datetime
@@ -14,9 +12,13 @@ import feedparser
 from .base import BaseScraper
 from ..extractors import ExtractorRegistry
 from ..models import ContentItem, SourceType, RSSSourceConfig
-from ..url_security import safe_request
+from ..url_security import reject_environment_placeholders, safe_request
 
 logger = logging.getLogger(__name__)
+
+_MAX_FEED_BYTES = 2 * 1024 * 1024
+_MAX_REDIRECTS = 5
+_TOTAL_TIMEOUT_SECONDS = 30.0
 
 
 class RSSScraper(BaseScraper):
@@ -74,15 +76,19 @@ class RSSScraper(BaseScraper):
         items = []
 
         try:
-            # Expand environment variables in URL (e.g. ${LWN_TOKEN})
-            feed_url = re.sub(
-                r"\$\{(\w+)\}",
-                lambda m: os.environ.get(m.group(1), m.group(0)).strip(),
-                str(source.url),
-            )
+            # Database-backed source URLs are untrusted. Trusted file config
+            # placeholders are expanded by StorageManager before models exist.
+            feed_url = reject_environment_placeholders(str(source.url))
 
             # Fetch feed content
-            response = await safe_request(self.client, "GET", feed_url)
+            response = await safe_request(
+                self.client,
+                "GET",
+                feed_url,
+                max_redirects=_MAX_REDIRECTS,
+                max_response_bytes=_MAX_FEED_BYTES,
+                total_timeout_seconds=_TOTAL_TIMEOUT_SECONDS,
+            )
             response.raise_for_status()
 
             # Parse feed
@@ -129,10 +135,10 @@ class RSSScraper(BaseScraper):
                 )
                 items.append(item)
 
-        except httpx.HTTPError as e:
-            logger.warning("Error fetching RSS feed %s: %s", source.name, e)
-        except Exception as e:
-            logger.warning("Error parsing RSS feed %s: %s", source.name, e)
+        except httpx.HTTPError as exc:
+            logger.warning("RSS feed request failed (%s)", type(exc).__name__)
+        except Exception as exc:
+            logger.warning("RSS feed processing failed (%s)", type(exc).__name__)
 
         return items
 

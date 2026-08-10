@@ -216,6 +216,59 @@ describe("ReportEditor", () => {
     expect(onSaved).toHaveBeenCalled();
   });
 
+  it("disables every report field until a delayed save response is adopted", async () => {
+    let resolveSave: ((value: ReportResponse) => void) | undefined;
+    mockRequest.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSave = resolve; }),
+    );
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} />);
+    const name = input("Название");
+    fireEvent.change(name, { target: { value: "Отправленное имя" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    expect(name.disabled).toBe(true);
+    expect((screen.getByLabelText("Язык") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Категории") as HTMLTextAreaElement).disabled).toBe(true);
+    expect((document.querySelector("#report-enabled") as HTMLInputElement).disabled).toBe(true);
+    expect(name.value).toBe("Отправленное имя");
+
+    await act(async () => resolveSave?.({ ...reportFixture, name: "Отправленное имя" }));
+    expect(name.disabled).toBe(false);
+    expect(name.value).toBe("Отправленное имя");
+  });
+
+  it("prevents a report mutation while a source mutation is pending", async () => {
+    let resolveToggle: ((value: SourceResponse) => void) | undefined;
+    mockRequest.mockImplementation((path: string, request?: RequestInit) => {
+      if (path === "/api/v1/reports/report-1/sources") return Promise.resolve([rssSource]);
+      if (path === "/api/v1/sources/source-1" && request?.method === "PATCH") {
+        return new Promise((resolve) => { resolveToggle = resolve; });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(
+      <ReportEditor
+        report={reportFixture}
+        sourceForms={[rssDefinition]}
+        onSaved={vi.fn()}
+      />,
+    );
+    fireEvent.change(input("Название"), { target: { value: "Грязный отчёт" } });
+    const save = screen.getByRole("button", { name: "Сохранить" });
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Отключить Python" }));
+
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(save);
+    expect(mockRequest.mock.calls.filter(([, request]) => (
+      (request as RequestInit | undefined)?.method === "PATCH"
+    ))).toHaveLength(1);
+
+    await act(async () => resolveToggle?.({ ...rssSource, enabled: false }));
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("keeps the saved acknowledgement when the parent adopts the response", async () => {
     const saved = { ...reportFixture, name: "Серверное имя" };
     mockRequest.mockResolvedValueOnce(saved);
@@ -400,7 +453,7 @@ describe("ReportEditor", () => {
     ))).toBe(true);
   });
 
-  it("keeps ambiguous-create reconciliation available after draft edits and matches the submitted draft", async () => {
+  it("keeps an ambiguous create locked until the submitted draft is reconciled", async () => {
     const created = {
       ...reportFixture,
       id: "report-new",
@@ -410,6 +463,7 @@ describe("ReportEditor", () => {
       custom_instruction: null,
     };
     let resolveRetryBootstrap: ((value: { reports: Array<{ id: string }> }) => void) | undefined;
+    const onBusyChange = vi.fn();
     mockRequest
       .mockRejectedValueOnce(new ApiError(0, "network_error", "Не удалось выполнить запрос."))
       .mockResolvedValueOnce({ reports: [] })
@@ -420,6 +474,7 @@ describe("ReportEditor", () => {
       <ReportEditor
         report={null}
         defaults={{ language: "ru", timezone: "Europe/Moscow" }}
+        onBusyChange={onBusyChange}
         onSaved={onSaved}
       />,
     );
@@ -427,7 +482,8 @@ describe("ReportEditor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await screen.findByRole("button", { name: "Проверить ещё раз" });
 
-    fireEvent.change(input("Название"), { target: { value: "Изменено после сбоя" } });
+    expect(input("Название").disabled).toBe(true);
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
     const reconcile = screen.getByRole("button", { name: "Проверить ещё раз" });
     fireEvent.click(reconcile);
     expect(screen.getByRole("button", { name: "Проверить ещё раз" })).not.toBeNull();
@@ -435,6 +491,7 @@ describe("ReportEditor", () => {
 
     expect(await screen.findByText("Сохранено")).not.toBeNull();
     expect(input("Название").value).toBe("Исходный черновик");
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
     expect(onSaved).toHaveBeenCalledWith(created);
     expect(mockRequest.mock.calls.filter(([path, request]) => (
       path === "/api/v1/reports" && (request as RequestInit | undefined)?.method === "POST"

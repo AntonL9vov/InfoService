@@ -251,6 +251,46 @@ async def test_rss_url_userinfo_returns_redacted_field_error(api_client, report:
     assert "secret-value" not in response.text
 
 
+async def test_rss_environment_placeholder_is_rejected_before_storage(
+    api_client,
+    report: Report,
+):
+    payload = source_payload("rss")
+    payload["config"]["url"] = (
+        "https://collector.example/feed?token=${TELEGRAM_BOT_TOKEN}"
+    )
+
+    response = await api_client.post(
+        f"/api/v1/reports/{report.id}/sources", json=payload
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["fields"] == {"url": "Некорректное значение"}
+    assert "TELEGRAM_BOT_TOKEN" not in response.text
+
+
+async def test_rss_environment_placeholder_patch_preserves_existing_config(
+    api_client,
+    report: Report,
+):
+    created = await api_client.post(
+        f"/api/v1/reports/{report.id}/sources", json=source_payload("rss")
+    )
+    payload = source_payload("rss")
+    payload["config"]["url"] = (
+        "https://collector.example/feed?token=${APP_ENCRYPTION_KEY}"
+    )
+
+    rejected = await api_client.patch(
+        f"/api/v1/sources/{created.json()['id']}", json=payload
+    )
+    listed = await api_client.get(f"/api/v1/reports/{report.id}/sources")
+
+    assert rejected.status_code == 422
+    assert rejected.json()["error"]["fields"] == {"url": "Некорректное значение"}
+    assert listed.json() == [created.json()]
+
+
 async def test_unknown_config_field_is_rejected_without_echoing_its_value(
     api_client, report: Report
 ):

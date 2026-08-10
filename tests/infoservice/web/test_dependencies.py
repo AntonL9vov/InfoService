@@ -5,12 +5,19 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from src.infoservice.db.models import User
 from src.infoservice.errors import NotFound
 from src.infoservice.web.auth import InvalidTelegramInitData, TelegramIdentity
-from src.infoservice.web.dependencies import AuthenticatedContext, get_authenticated_context
+from src.infoservice.web.dependencies import (
+    AuthenticatedContext,
+    AuthenticatedDependency,
+    get_authenticated_context,
+)
+from src.infoservice.web.errors import install_error_handlers
+from src.infoservice.web.routes import api_router
 import src.infoservice.web.dependencies as dependencies
 
 
@@ -18,9 +25,12 @@ import src.infoservice.web.dependencies as dependencies
 class FakeSession:
     commits: int = 0
     rollbacks: int = 0
+    commit_error: Exception | None = None
 
     async def commit(self) -> None:
         self.commits += 1
+        if self.commit_error is not None:
+            raise self.commit_error
 
     async def rollback(self) -> None:
         self.rollbacks += 1
@@ -158,3 +168,60 @@ async def test_dependency_rolls_back_and_closes_when_request_processing_raises(m
     assert session_factory.session.commits == 0
     assert session_factory.session.rollbacks == 1
     assert session_factory.context.closed is True
+
+
+def test_commit_failure_finishes_before_asgi_success_response(monkeypatch):
+    session_factory = FakeSessionFactory()
+    session_factory.session.commit_error = RuntimeError("database commit failed")
+    install_identity_validator(monkeypatch)
+    owner = User(telegram_user_id=42, chat_id=42, timezone="UTC")
+
+    class Repository:
+        def __init__(self, session) -> None:
+            self.session = session
+
+        async def get_by_telegram_user_id(self, telegram_user_id: int) -> User:
+            return owner
+
+    monkeypatch.setattr(dependencies, "UserRepository", Repository)
+    app = FastAPI()
+    app.state.settings = SimpleNamespace(
+        telegram_bot_token=SimpleNamespace(get_secret_value=lambda: "test-token"),
+        telegram_init_data_max_age_seconds=3600,
+    )
+    app.state.session_factory = session_factory
+    install_error_handlers(app)
+
+    @app.post("/write")
+    async def write(context: AuthenticatedDependency) -> dict[str, bool]:
+        return {"saved": True}
+
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/write",
+        headers={"Authorization": "tma signed-init-data"},
+    )
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "error": {
+            "code": "internal_error",
+            "message": "Не удалось выполнить запрос",
+        }
+    }
+    assert "saved" not in response.text
+    assert session_factory.calls == 1
+    assert session_factory.session.commits == 1
+    assert session_factory.session.rollbacks == 1
+
+
+def test_all_production_auth_dependencies_use_function_scope_once():
+    assert api_router.dependencies == []
+
+    for route in api_router.routes:
+        auth_dependencies = [
+            dependency
+            for dependency in route.dependant.dependencies
+            if dependency.call is get_authenticated_context
+        ]
+        assert len(auth_dependencies) == 1, route.path
+        assert auth_dependencies[0].scope == "function", route.path

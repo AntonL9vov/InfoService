@@ -4,6 +4,7 @@ import pytest
 
 from src.infoservice.settings import Settings
 from src.infoservice.sources.catalog import SourceCatalog, SourceValidationError
+from src.infoservice.sources.schemas import OSSInsightInput, OpenBBInput, TwitterInput
 
 
 @pytest.fixture
@@ -40,3 +41,38 @@ def test_catalog_rejects_unknown_input_fields(settings):
             {"name": "Example", "url": "https://example.com/feed", "unexpected": True},
             settings,
         )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://collector.example/feed?token=${TELEGRAM_BOT_TOKEN}",
+        "https://collector.example/${APP_ENCRYPTION_KEY}",
+    ],
+)
+def test_catalog_rejects_environment_placeholders_in_rss_urls(settings, url):
+    """Stored source rows must never select arbitrary worker environment values."""
+    with pytest.raises(SourceValidationError):
+        SourceCatalog.validate(
+            "rss",
+            {"name": "Untrusted", "url": url},
+            settings,
+        )
+
+
+@pytest.mark.parametrize(
+    ("schema", "field", "value"),
+    [
+        (OSSInsightInput, "languages", [f"lang-{index}" for index in range(101)]),
+        (OSSInsightInput, "keywords", ["x" * 129]),
+        (TwitterInput, "users", [f"user_{index:03d}" for index in range(101)]),
+        (OpenBBInput, "symbols", ["X" * 33]),
+    ],
+)
+def test_source_string_lists_have_count_and_item_limits(schema, field, value):
+    payload = {field: value}
+    if schema is OpenBBInput:
+        payload["name"] = "Watchlist"
+
+    with pytest.raises(ValueError):
+        schema.model_validate(payload)

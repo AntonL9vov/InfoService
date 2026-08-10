@@ -177,9 +177,12 @@ ENV_FILE=.env.example docker compose --env-file .env.example config --quiet
 1. Создайте аккаунт или войдите в [ngrok Dashboard](https://dashboard.ngrok.com/).
 2. В разделе **Domains** скопируйте назначенный аккаунту бесплатный development
    domain. У нового аккаунта это обычно hostname вида
-   `assigned-name.ngrok-free.app`; используйте точное значение из Dashboard,
-   даже если там показан другой ngrok-суффикс. В `NGROK_DOMAIN` нужен только
-   hostname: без `https://`, пути и завершающего `/`.
+   `assigned-name.ngrok-free.app`; поддерживаются только hostname с суффиксом
+   `.ngrok-free.app` или `.ngrok.dev`, потому что именно эти API origins разрешены
+   статическим CSP Pages. Если Dashboard выдаёт другой ngrok-суффикс, сначала
+   отдельным проверенным изменением добавьте его точный HTTPS origin в
+   `frontend/public/_headers` и тест CSP. В `NGROK_DOMAIN` нужен только hostname:
+   без `https://`, пути и завершающего `/`.
 3. В разделе **Getting Started → Your Authtoken** скопируйте auth token. Не
    запускайте команду с token в общей shell history и не вставляйте его в issue,
    GitHub Actions, Telegram или другой чат.
@@ -190,6 +193,22 @@ PostgreSQL. Официальный образ ngrok закреплён на ко
 обновляйте её отдельным проверенным изменением репозитория.
 
 ### 5.2. Опубликовать приватный репозиторий в Cloudflare Pages
+
+До подключения Pages обязательно настройте в GitHub ruleset/branch protection
+для `main`:
+
+- изменения только через pull request;
+- required status check `test`, с требованием актуальной ветки перед merge;
+- если используется merge queue, проверка `test` обязательна и для события
+  `merge_group`;
+- no bypass: не добавляйте пользователей, команды, GitHub Apps или
+  администраторов, которым разрешено обходить это правило, и запретите прямой
+  push в `main`.
+
+Cloudflare Pages с Git integration автоматически публикует каждый push в
+production branch. Поэтому защищённый `main` и обязательный check `test` — это
+production-gate, а не рекомендация. Не подключайте Pages, пока правило не
+включено и тестовый pull request не показывает `test` как required.
 
 После получения ngrok-домена откройте Cloudflare Dashboard и выполните:
 
@@ -218,6 +237,14 @@ PostgreSQL. Официальный образ ngrok закреплён на ко
 5. Нажмите **Save and Deploy**. После успешной сборки скопируйте основной адрес
    вида `https://<project>.pages.dev`. Имя Pages-проекта определяет этот
    поддомен; используйте production URL, а не адрес preview deployment.
+
+Файл `frontend/public/_headers` добавляет CSP и другие статические security
+headers Pages. Исключение `script-src https://telegram.org` необходимо только
+для официального Telegram Web App bridge из `index.html`; не расширяйте его на
+другие script-hosts. `connect-src` разрешает production API на выделенном
+`*.ngrok.dev` или `*.ngrok-free.app`. Заголовок `X-Frame-Options` намеренно не
+задаётся, потому что Telegram Web может открывать Mini App во frame; это
+ограничено директивой `frame-ancestors` доменами Telegram.
 
 ### 5.3. Связать сервер, Pages и Telegram
 
@@ -433,13 +460,20 @@ compose exec -T postgres pg_dump -U infoservice infoservice \
 
 Храните копии вне этой машины в зашифрованном месте. В резервной базе находятся зашифрованные пользовательские ключи; для их расшифровки всё равно нужен `APP_ENCRYPTION_KEY`.
 
-Перед восстановлением сначала проверьте состояние Compose. Если текущий
-PostgreSQL доступен, обязательно сделайте отдельный safety dump и убедитесь,
-что файл не пуст:
+Перед любыми проверками PostgreSQL безусловно остановите все процессы, которые
+принимают или создают записи. Оставьте остановленными `bot`, `web`, `ngrok`,
+`scheduler` и `worker` до завершения restore, миграций и проверки PostgreSQL:
+
+```bash
+compose stop bot web ngrok scheduler worker
+compose ps
+```
+
+Если текущий PostgreSQL доступен, только после остановки writers сделайте
+отдельный safety dump и убедитесь, что файл не пуст:
 
 ```bash
 safety_backup="/opt/infoservice/backups/infoservice-pre-restore-$(date -u +%Y%m%dT%H%M%SZ).sql"
-compose ps
 compose exec -T postgres pg_dump -U infoservice infoservice \
   > "${safety_backup}.tmp" &&
   mv -- "${safety_backup}.tmp" "$safety_backup"
@@ -447,11 +481,9 @@ test -s "$safety_backup"
 ```
 
 Если PostgreSQL недоступен, safety dump создать невозможно: зафиксируйте это до
-продолжения. Затем остановите приложения и запустите (или оставьте запущенным)
-только PostgreSQL:
+продолжения. Запустите (или оставьте запущенным) только PostgreSQL:
 
 ```bash
-compose stop bot web ngrok scheduler worker
 compose up -d --wait --wait-timeout 300 postgres
 compose ps
 ```
@@ -469,6 +501,8 @@ SQL-дамп не очищает существующую схему. **Не и�
 compose exec -T postgres \
   psql -v ON_ERROR_STOP=1 -U infoservice -d infoservice \
   < /opt/infoservice/backups/имя-файла.sql
+compose run --rm migrate
+compose exec -T postgres pg_isready -U infoservice -d infoservice
 compose up -d --wait --wait-timeout 300
 compose ps
 exit
@@ -674,7 +708,7 @@ compose() {
     "$@"
 }
 
-compose stop bot scheduler worker
+compose stop bot web ngrok scheduler worker
 compose up -d postgres
 compose ps
 ```
@@ -746,6 +780,8 @@ compose exec -T postgres psql -v ON_ERROR_STOP=1 -U infoservice -d postgres -c '
 
 ```bash
 compose exec -T postgres psql -v ON_ERROR_STOP=1 -U infoservice -d infoservice < "$selected_backup"
+compose run --rm migrate
+compose exec -T postgres pg_isready -U infoservice -d infoservice
 compose up -d --wait --wait-timeout 300
 compose ps
 exit

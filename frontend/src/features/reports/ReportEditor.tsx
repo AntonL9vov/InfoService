@@ -40,6 +40,8 @@ type ReportEditorProps = {
   knownReportIds?: readonly string[];
   onSaved: (report: ReportResponse) => void;
   onDeleted?: (reportId: string) => void;
+  onBusyChange?: (busy: boolean) => void;
+  onSourceCountChange?: (count: number) => void;
 };
 
 type FieldErrors = Partial<Record<keyof ReportDraft, string>>;
@@ -194,6 +196,12 @@ function validate(draft: ReportDraft): FieldErrors {
   if ((draft.custom_instruction?.length ?? 0) > 2000) {
     errors.custom_instruction = "Не более 2000 символов";
   }
+  for (const field of ["categories", "exclusions"] as const) {
+    if (draft[field].length > 50) errors[field] = "Не более 50 значений";
+    else if (draft[field].some((value) => value.length > 255)) {
+      errors[field] = "Каждое значение — не более 255 символов";
+    }
+  }
   if (!validTimeZone(draft.timezone)) {
     errors.timezone = "Укажите корректный часовой пояс IANA";
   }
@@ -255,6 +263,8 @@ export function ReportEditor({
   knownReportIds = EMPTY_REPORT_IDS,
   onSaved,
   onDeleted,
+  onBusyChange,
+  onSourceCountChange,
 }: ReportEditorProps) {
   const initial = useMemo(() => initialState(report, defaults), []);
   const [draft, setDraft] = useState<ReportDraft>(initial.draft);
@@ -270,12 +280,16 @@ export function ReportEditor({
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [sourceBusy, setSourceBusy] = useState(false);
   const [createUncertain, setCreateUncertain] = useState(false);
   const incomingFingerprint = useRef(JSON.stringify(report));
   const adoptedFingerprint = useRef<string | null>(null);
   const mutationLock = useRef<"save" | "delete" | null>(null);
+  const sourceBusyRef = useRef(false);
   const reconciliationLock = useRef(false);
   const uncertainCreateDraft = useRef<ReportDraft | null>(null);
+
+  useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
   useEffect(() => {
     const fingerprint = JSON.stringify(report);
@@ -386,8 +400,9 @@ export function ReportEditor({
 
   const retryCreateReconciliation = useCallback(async () => {
     const submitted = uncertainCreateDraft.current;
-    if (!submitted || reconciliationLock.current || mutationLock.current) return;
+    if (!submitted || reconciliationLock.current || mutationLock.current || sourceBusyRef.current) return;
     reconciliationLock.current = true;
+    onBusyChange?.(true);
     try {
       const reconciled = await reconcileCreatedAfterNetworkFailure(submitted);
       if (!reconciled) {
@@ -399,13 +414,15 @@ export function ReportEditor({
       }
     } finally {
       reconciliationLock.current = false;
+      onBusyChange?.(uncertainCreateDraft.current !== null);
     }
-  }, [reconcileCreatedAfterNetworkFailure]);
+  }, [onBusyChange, reconcileCreatedAfterNetworkFailure]);
 
   const save = useCallback(async () => {
     setAttempted(true);
-    if (!valid || !dirty || saving || deleting || confirmDelete || createUncertain || uncertainCreateDraft.current || mutationLock.current) return;
+    if (!valid || !dirty || saving || deleting || confirmDelete || createUncertain || uncertainCreateDraft.current || mutationLock.current || sourceBusyRef.current) return;
     mutationLock.current = "save";
+    onBusyChange?.(true);
     const submitted = normalizeDraft(draft);
     const payload = serverReport ? patchPayload(snapshot, submitted) : submitted;
     setSaving(true);
@@ -444,21 +461,23 @@ export function ReportEditor({
     } finally {
       if (mutationLock.current === "save") mutationLock.current = null;
       setSaving(false);
+      onBusyChange?.(uncertainCreateDraft.current !== null);
     }
-  }, [adoptSaved, confirmDelete, createUncertain, deleting, dirty, draft, reconcileAfterNetworkFailure, reconcileCreatedAfterNetworkFailure, saving, serverReport, snapshot, valid]);
+  }, [adoptSaved, confirmDelete, createUncertain, deleting, dirty, draft, onBusyChange, reconcileAfterNetworkFailure, reconcileCreatedAfterNetworkFailure, saving, serverReport, snapshot, valid]);
 
   useEffect(() => telegram.bindMainButton({
     text: "Сохранить",
-    enabled: valid && dirty && !saving && !deleting && !confirmDelete && !createUncertain,
+    enabled: valid && dirty && !saving && !deleting && !confirmDelete && !createUncertain && !sourceBusy,
     busy: saving,
     onClick: save,
-  }, 10), [confirmDelete, createUncertain, deleting, dirty, save, saving, valid]);
+  }, 10), [confirmDelete, createUncertain, deleting, dirty, save, saving, sourceBusy, valid]);
 
   useEffect(() => telegram.bindClosingConfirmation(dirty), [dirty]);
 
   const remove = useCallback(async () => {
-    if (!serverReport || deleting || saving || mutationLock.current) return;
+    if (!serverReport || deleting || saving || mutationLock.current || sourceBusyRef.current) return;
     mutationLock.current = "delete";
+    onBusyChange?.(true);
     setDeleting(true);
     setNotice(null);
     try {
@@ -482,13 +501,21 @@ export function ReportEditor({
     } finally {
       if (mutationLock.current === "delete") mutationLock.current = null;
       setDeleting(false);
+      onBusyChange?.(false);
     }
-  }, [deleting, onDeleted, saving, serverReport]);
+  }, [deleting, onBusyChange, onDeleted, saving, serverReport]);
 
   const fieldProps = (key: keyof ReportDraft) => ({
     "aria-describedby": visibleErrors[key] ? `${key}-error` : undefined,
     "aria-invalid": visibleErrors[key] ? true : undefined,
+    disabled: saving || createUncertain,
   });
+
+  const handleSourceBusyChange = useCallback((busy: boolean) => {
+    sourceBusyRef.current = busy;
+    setSourceBusy(busy);
+    onBusyChange?.(busy);
+  }, [onBusyChange]);
 
   const [weeklyDay = "mon", weeklyTime = "09:00"] = draft.schedule_value.split(" ");
   const changeScheduleKind = (kind: ScheduleKind) => {
@@ -520,7 +547,7 @@ export function ReportEditor({
         <div className="field-grid">
           <div className="field">
             <label htmlFor="report-language">Язык</label>
-            <select id="report-language" value={draft.language} onChange={(event) => update("language", event.currentTarget.value as "ru" | "en")}>
+            <select id="report-language" disabled={saving || createUncertain} value={draft.language} onChange={(event) => update("language", event.currentTarget.value as "ru" | "en")}>
               <option value="ru">Русский</option>
               <option value="en">English</option>
             </select>
@@ -631,7 +658,7 @@ export function ReportEditor({
             <strong>Отчёт включён</strong>
             <small>Отключённый отчёт не запускается по расписанию</small>
           </label>
-          <input id="report-enabled" type="checkbox" checked={draft.enabled} onChange={(event) => update("enabled", event.currentTarget.checked)} />
+          <input id="report-enabled" disabled={saving || createUncertain} type="checkbox" checked={draft.enabled} onChange={(event) => update("enabled", event.currentTarget.checked)} />
         </div>
         <div className="field">
           <label htmlFor="report-schedule-kind">Тип расписания</label>
@@ -688,11 +715,11 @@ export function ReportEditor({
       ) : null}
 
       <div className="editor-actions">
-        <button className="button button--primary" type="submit" disabled={!valid || !dirty || saving || deleting || confirmDelete || createUncertain}>
+        <button className="button button--primary" type="submit" disabled={!valid || !dirty || saving || deleting || confirmDelete || createUncertain || sourceBusy}>
           {saving ? "Сохраняем…" : "Сохранить"}
         </button>
         {serverReport ? (
-          <button className="button button--text-danger" disabled={saving || deleting} type="button" onClick={() => setConfirmDelete(true)}>
+          <button className="button button--text-danger" disabled={saving || deleting || sourceBusy} type="button" onClick={() => setConfirmDelete(true)}>
             Удалить отчёт
           </button>
         ) : null}
@@ -714,7 +741,9 @@ export function ReportEditor({
           key={serverReport.id}
           reportId={serverReport.id}
           definitions={sourceForms}
-          suspended={confirmDelete || deleting}
+          onBusyChange={handleSourceBusyChange}
+          onCountChange={onSourceCountChange}
+          suspended={confirmDelete || deleting || saving}
         />
       ) : null}
     </>

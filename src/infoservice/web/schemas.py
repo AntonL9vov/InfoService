@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -10,6 +10,10 @@ from src.infoservice.db.models import Report, Source
 from src.infoservice.db.repositories.reports import CreateReport, UNSET, UpdateReport
 
 from .source_forms import SourceFormDefinition
+
+
+ReportListValue = Annotated[str, Field(min_length=1, max_length=255)]
+_MAX_REPORT_LIST_VALUES = 50
 
 
 class UserSummary(BaseModel):
@@ -48,14 +52,22 @@ class BootstrapResponse(BaseModel):
 
 
 class ReportCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     name: str = Field(min_length=1, max_length=255)
     enabled: bool = True
     language: Literal["ru", "en"] = "en"
     lookback_hours: int = Field(default=24, ge=1)
     ai_score_threshold: float = Field(default=7.0, ge=0, le=10)
     max_items: int = Field(default=10, ge=1, le=30)
-    categories: list[str] = Field(default_factory=list)
-    exclusions: list[str] = Field(default_factory=list)
+    categories: list[ReportListValue] = Field(
+        default_factory=list,
+        max_length=_MAX_REPORT_LIST_VALUES,
+    )
+    exclusions: list[ReportListValue] = Field(
+        default_factory=list,
+        max_length=_MAX_REPORT_LIST_VALUES,
+    )
     custom_instruction: str | None = Field(default=None, max_length=2000)
     schedule_kind: Literal["daily", "weekdays", "weekly", "cron"] = "daily"
     schedule_value: str = Field(default="09:00", min_length=1, max_length=128)
@@ -80,14 +92,16 @@ class ReportCreateRequest(BaseModel):
 
 
 class ReportUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     name: str = Field(default=None, min_length=1, max_length=255)
     enabled: bool = None
     language: Literal["ru", "en"] = None
     lookback_hours: int = Field(default=None, ge=1)
     ai_score_threshold: float = Field(default=None, ge=0, le=10)
     max_items: int = Field(default=None, ge=1, le=30)
-    categories: list[str] = None
-    exclusions: list[str] = None
+    categories: list[ReportListValue] = Field(default=None, max_length=_MAX_REPORT_LIST_VALUES)
+    exclusions: list[ReportListValue] = Field(default=None, max_length=_MAX_REPORT_LIST_VALUES)
     custom_instruction: str | None = Field(default=None, max_length=2000)
     schedule_kind: Literal["daily", "weekdays", "weekly", "cron"] = None
     schedule_value: str = Field(default=None, min_length=1, max_length=128)

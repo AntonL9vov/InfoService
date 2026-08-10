@@ -136,6 +136,49 @@ describe("App dashboard and navigation", () => {
     expect(await screen.findByRole("heading", { name: "Источники" })).not.toBeNull();
     expect(await screen.findByText("Python")).not.toBeNull();
     expect(mockRequest).toHaveBeenNthCalledWith(3, "/api/v1/reports/report-1/sources");
+    backButton.emitClick();
+    expect((await screen.findByRole("button", { name: /AI daily/ })).textContent).toContain("1 источник");
+  });
+
+  it("blocks Back while a source mutation is pending", async () => {
+    const sourceForm = {
+      type: "rss",
+      label: "RSS",
+      stability: "stable",
+      fields: [
+        { name: "name", label: "Название источника", input_type: "text", required: true, advanced: false, default: null, constraints: {}, options: [] },
+        { name: "url", label: "Адрес RSS-ленты", input_type: "url", required: true, advanced: false, default: null, constraints: {}, options: [] },
+        { name: "enabled", label: "Источник включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
+      ],
+    };
+    const source = {
+      id: "source-1",
+      report_id: "report-1",
+      source_type: "rss",
+      display_name: "Python",
+      enabled: true,
+      config: { name: "Python", url: "https://example.com/feed", enabled: true },
+    };
+    let resolveToggle: ((value: typeof source) => void) | undefined;
+    mockRequest
+      .mockResolvedValueOnce({ ...bootstrap, source_forms: [sourceForm] })
+      .mockResolvedValueOnce(report)
+      .mockResolvedValueOnce([source])
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveToggle = resolve; }));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /AI daily/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Отключить Python" }));
+
+    expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(true);
+    backButton.emitClick();
+    expect(screen.getByRole("heading", { name: "Настройка отчёта" })).not.toBeNull();
+
+    await act(async () => resolveToggle?.({
+      ...source,
+      enabled: false,
+      config: { ...source.config, enabled: false },
+    }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(false));
   });
 
   it("uses Telegram BackButton to return to dashboard", async () => {
@@ -242,7 +285,7 @@ describe("App dashboard and navigation", () => {
     expect(await screen.findByDisplayValue("AI weekly")).not.toBeNull();
   });
 
-  it("does not reopen a created report when save completes after BackButton", async () => {
+  it("blocks Back during report creation and caches the completed create", async () => {
     const created = {
       ...report,
       id: "report-new",
@@ -260,15 +303,34 @@ describe("App dashboard and navigation", () => {
     fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Новый отчёт" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 
+    expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(true);
     backButton.emitClick();
-    fireEvent.click(await screen.findByRole("button", { name: "API-ключи" }));
+    expect(screen.getByRole("heading", { name: "Новый отчёт" })).not.toBeNull();
     await act(async () => { resolveCreate?.(created); });
 
-    expect(screen.getByRole("heading", { name: "API-ключи" })).not.toBeNull();
-    expect(screen.queryByRole("heading", { name: "Настройка отчёта" })).toBeNull();
+    await waitFor(() => expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(false));
+    backButton.emitClick();
+    expect((await screen.findByRole("button", { name: /Новый отчёт/ })).textContent).toContain("0 источников");
   });
 
-  it("does not reopen an edited report when save completes after BackButton", async () => {
+  it("keeps Back blocked while an ambiguous report create needs reconciliation", async () => {
+    mockRequest
+      .mockResolvedValueOnce({ ...bootstrap, reports: [] })
+      .mockRejectedValueOnce(new ApiError(0, "network_error", "Не удалось выполнить запрос."))
+      .mockResolvedValueOnce({ reports: [] });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Мои отчёты" });
+    fireEvent.click(screen.getByRole("button", { name: "Создать отчёт" }));
+    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Неопределённый отчёт" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await screen.findByRole("button", { name: "Проверить ещё раз" });
+    expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(true);
+    backButton.emitClick();
+    expect(screen.getByRole("heading", { name: "Новый отчёт" })).not.toBeNull();
+  });
+
+  it("blocks Back during report update and caches the completed update", async () => {
     const saved = { ...report, name: "Поздний ответ" };
     let resolveSave: ((value: typeof saved) => void) | undefined;
     mockRequest
@@ -281,14 +343,17 @@ describe("App dashboard and navigation", () => {
     fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Поздний ответ" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 
+    expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(true);
     backButton.emitClick();
-    fireEvent.click(await screen.findByRole("button", { name: "API-ключи" }));
+    expect(screen.getByRole("heading", { name: "Настройка отчёта" })).not.toBeNull();
     await act(async () => { resolveSave?.(saved); });
 
-    expect(screen.getByRole("heading", { name: "API-ключи" })).not.toBeNull();
+    await waitFor(() => expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(false));
+    backButton.emitClick();
+    expect(await screen.findByRole("button", { name: /Поздний ответ/ })).not.toBeNull();
   });
 
-  it("does not force dashboard when delete completes after BackButton", async () => {
+  it("blocks Back during report delete and removes the cached summary", async () => {
     let resolveDelete: (() => void) | undefined;
     mockRequest
       .mockResolvedValueOnce(bootstrap)
@@ -300,11 +365,53 @@ describe("App dashboard and navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Удалить отчёт" }));
     fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
 
+    expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(true);
     backButton.emitClick();
-    fireEvent.click(await screen.findByRole("button", { name: "API-ключи" }));
+    expect(screen.getByRole("heading", { name: "Настройка отчёта" })).not.toBeNull();
     await act(async () => { resolveDelete?.(); });
 
+    expect(await screen.findByText("У вас пока нет отчётов")).not.toBeNull();
+  });
+
+  it("blocks Back while credential PUT is pending", async () => {
+    let resolvePut: ((value: typeof bootstrap.deepseek) => void) | undefined;
+    mockRequest
+      .mockResolvedValueOnce({
+        ...bootstrap,
+        deepseek: { present: false, key_mask: null, validation_status: null, last_validated_at: null },
+      })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolvePut = resolve; }));
+    render(<App />);
+    await screen.findByRole("heading", { name: "Мои отчёты" });
+    fireEvent.click(screen.getByRole("button", { name: "API-ключи" }));
+    fireEvent.change(screen.getByLabelText("Новый ключ"), { target: { value: "pending-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить ключ" }));
+
+    expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(true);
+    backButton.emitClick();
     expect(screen.getByRole("heading", { name: "API-ключи" })).not.toBeNull();
+
+    await act(async () => resolvePut?.(bootstrap.deepseek));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("blocks Back while credential DELETE is pending", async () => {
+    let resolveDelete: (() => void) | undefined;
+    mockRequest
+      .mockResolvedValueOnce(bootstrap)
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveDelete = resolve; }));
+    render(<App />);
+    await screen.findByRole("heading", { name: "Мои отчёты" });
+    fireEvent.click(screen.getByRole("button", { name: "API-ключи" }));
+    fireEvent.click(screen.getByRole("button", { name: "Удалить ключ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+
+    expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(true);
+    backButton.emitClick();
+    expect(screen.getByRole("heading", { name: "API-ключи" })).not.toBeNull();
+
+    await act(async () => resolveDelete?.());
+    await waitFor(() => expect((screen.getByRole("button", { name: "Назад" }) as HTMLButtonElement).disabled).toBe(false));
   });
 
   it("shows reopen guidance and closes the Mini App after any bootstrap 401", async () => {

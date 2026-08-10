@@ -120,14 +120,14 @@ SOURCE_FIELDS: dict[str, tuple[SourceFieldDefinition, ...]] = {
     "ossinsight": (
         _field("enabled", "Источник включён", "toggle", default=True),
         _field("period", "Период", "select", default="past_24_hours", options=[("past_24_hours", "Последние 24 часа"), ("past_28_days", "Последние 28 дней")]),
-        _field("languages", "Языки программирования", "string_list", default=["All", "Python", "TypeScript"], constraints={"min_length": 1}),
-        _field("keywords", "Ключевые слова", "string_list", default=[]),
+        _field("languages", "Языки программирования", "string_list", default=["All", "Python", "TypeScript"], constraints={"min_length": 1, "max_length": 100, "item_max_length": 64}),
+        _field("keywords", "Ключевые слова", "string_list", default=[], constraints={"max_length": 100, "item_max_length": 128}),
         _field("min_stars", "Минимум звёзд", "number", default=5, constraints={"min": 0}),
         _field("max_items", "Количество проектов", "number", default=30, constraints={"min": 1, "max": 100}),
         _field("category", "Категория", "text", advanced=True, constraints={"max_length": 255}),
     ),
     "twitter": (
-        _field("users", "Пользователи", "string_list", required=True, constraints={"min_length": 1}),
+        _field("users", "Пользователи", "string_list", required=True, constraints={"min_length": 1, "max_length": 100, "item_max_length": 32}),
         _field("enabled", "Источник включён", "toggle", default=True),
         _field("mode", "Режим получения", "select", default="apify", advanced=True, options=[("apify", "Apify"), ("playwright", "Playwright")]),
         _field("fetch_limit", "Количество публикаций", "number", default=10, constraints={"min": 1, "max": 100}),
@@ -135,7 +135,7 @@ SOURCE_FIELDS: dict[str, tuple[SourceFieldDefinition, ...]] = {
     ),
     "openbb": (
         _field("name", "Название списка", "text", required=True, constraints={"min_length": 1, "max_length": 255}),
-        _field("symbols", "Тикеры", "string_list", required=True, constraints={"min_length": 1}),
+        _field("symbols", "Тикеры", "string_list", required=True, constraints={"min_length": 1, "max_length": 100, "item_max_length": 32}),
         _field("enabled", "Источник включён", "toggle", default=True),
         _field("provider", "Провайдер", "text", default="yfinance", advanced=True, constraints={"min_length": 1, "max_length": 64}),
         _field("fetch_limit", "Количество записей", "number", default=20, constraints={"min": 1, "max": 100}),

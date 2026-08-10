@@ -29,6 +29,23 @@ _TEST_URL_ENV = "TEST_WEBHOOK_URL"
 _TEST_URL = "https://example.com/webhook"
 
 
+@pytest.fixture
+def legacy_http_client_adapter(monkeypatch):
+    """Keep notifier unit tests focused on rendering/status, not transport internals."""
+
+    async def request(client, method, url, **kwargs):
+        kwargs.pop("max_redirects", None)
+        kwargs.pop("max_response_bytes", None)
+        kwargs.pop("total_timeout_seconds", None)
+        return await getattr(client, method.lower())(
+            url,
+            follow_redirects=False,
+            **kwargs,
+        )
+
+    monkeypatch.setattr("src.services.webhook.safe_request", request)
+
+
 # ── Template variable replacement ──
 
 
@@ -421,6 +438,7 @@ def _run_async(coro):
     return asyncio.run(coro)
 
 
+@pytest.mark.usefixtures("legacy_http_client_adapter")
 class TestWebhookNotifier:
     def test_disabled_skips(self):
         config = WebhookConfig(enabled=False, url_env=_TEST_URL_ENV)
@@ -1322,9 +1340,38 @@ class TestURLValidation:
         del os.environ[_TEST_URL_ENV]
 
 
+def test_webhook_response_is_fetched_through_a_small_bounded_buffer():
+    os.environ[_TEST_URL_ENV] = _TEST_URL
+    notifier = WebhookNotifier(WebhookConfig(enabled=True, url_env=_TEST_URL_ENV))
+    response = MagicMock(status_code=200, text="OK")
+    request = AsyncMock(return_value=response)
+
+    with (
+        patch("src.services.webhook.safe_request", request),
+        patch("httpx.AsyncClient") as client_class,
+    ):
+        client = AsyncMock()
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=False)
+        client_class.return_value = client
+        _run_async(notifier.notify({"date": "2026-04-24"}))
+
+    request.assert_awaited_once_with(
+        client,
+        "GET",
+        _TEST_URL,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        max_redirects=5,
+        max_response_bytes=64 * 1024,
+        total_timeout_seconds=30.0,
+    )
+    del os.environ[_TEST_URL_ENV]
+
+
 # ── HTTP status code handling ──
 
 
+@pytest.mark.usefixtures("legacy_http_client_adapter")
 class TestHTTPStatusHandling:
     def _make_notifier(self):
         os.environ[_TEST_URL_ENV] = _TEST_URL
@@ -1539,6 +1586,7 @@ class TestHTTPStatusHandling:
 # ── Exception classification ──
 
 
+@pytest.mark.usefixtures("legacy_http_client_adapter")
 class TestExceptionClassification:
     def _make_notifier(self):
         os.environ[_TEST_URL_ENV] = _TEST_URL

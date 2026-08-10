@@ -250,3 +250,36 @@ async def test_report_field_limits_return_keyed_422(api_client, field, value):
 
     assert response.status_code == 422
     assert response.json()["error"]["fields"] == {field: "Некорректное значение"}
+
+
+@pytest.mark.parametrize("field", ["categories", "exclusions"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        [f"topic-{index}" for index in range(51)],
+        ["x" * 256],
+        ["   "],
+    ],
+)
+async def test_report_string_lists_have_count_and_item_limits(
+    api_client,
+    field,
+    value,
+):
+    payload = valid_report_payload()
+    payload[field] = value
+
+    response = await api_client.post("/api/v1/reports", json=payload)
+
+    assert response.status_code == 422
+    assert next(iter(response.json()["error"]["fields"])).startswith(field)
+
+
+async def test_report_patch_uses_the_same_string_list_limits(api_client, report):
+    response = await api_client.patch(
+        f"/api/v1/reports/{report.id}",
+        json={"categories": [f"topic-{index}" for index in range(51)]},
+    )
+
+    assert response.status_code == 422
+    assert next(iter(response.json()["error"]["fields"])).startswith("categories")

@@ -8,6 +8,7 @@ import pytest
 
 from src.infoservice.execution.contracts import ReportExecutionRequest
 from src.infoservice.execution.horizon import HorizonReportExecutor
+from src.infoservice.sources.catalog import SourceValidationError
 from src.models import ContentItem, SourceType
 
 
@@ -20,6 +21,20 @@ def _item(index: int, *, category: str | None = None, title: str | None = None) 
         published_at=datetime(2026, 7, 20, tzinfo=timezone.utc),
         metadata={"category": category} if category is not None else {},
     )
+
+
+def test_existing_rss_row_with_environment_placeholder_is_rejected_before_worker_use():
+    record = SimpleNamespace(
+        source_type="rss",
+        enabled=True,
+        config={
+            "name": "Legacy row",
+            "url": "https://collector.example/feed?secret=${APP_ENCRYPTION_KEY}",
+        },
+    )
+
+    with pytest.raises(SourceValidationError):
+        HorizonReportExecutor()._build_sources([record])
 
 
 @pytest.mark.asyncio

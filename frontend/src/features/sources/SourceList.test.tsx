@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../../api";
@@ -85,6 +85,56 @@ describe("SourceList", () => {
       expect(screen.getByText("Python normalized")).not.toBeNull();
       expect(screen.getByText("Выключен")).not.toBeNull();
     });
+  });
+
+  it("serializes mutations across different sources before full-list reconciliation", async () => {
+    const secondSource = {
+      ...rssSource,
+      id: "source-2",
+      display_name: "Security",
+      config: { ...rssSource.config, name: "Security" },
+    };
+    let rejectFirst: ((error: unknown) => void) | undefined;
+    mockRequest
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce([
+        { ...rssSource, enabled: false, config: { ...rssSource.config, enabled: false } },
+        secondSource,
+      ]);
+    render(
+      <SourceList
+        reportId="report-1"
+        definitions={[rssDefinition]}
+        initialSources={[rssSource, secondSource]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Отключить Python" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отключить Security" }));
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+
+    await act(async () => rejectFirst?.(new ApiError(0, "network_error", "offline")));
+    await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(2));
+    expect(mockRequest).toHaveBeenNthCalledWith(2, "/api/v1/reports/report-1/sources");
+  });
+
+  it("publishes the authoritative source count after mutations", async () => {
+    const onCountChange = vi.fn();
+    mockRequest.mockResolvedValueOnce(undefined);
+    render(
+      <SourceList
+        reportId="report-1"
+        definitions={[rssDefinition]}
+        initialSources={[rssSource]}
+        onCountChange={onCountChange}
+      />,
+    );
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Удалить Python" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+
+    await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith(0));
   });
 
   it("reconciles a lost toggle response without showing a false failure", async () => {

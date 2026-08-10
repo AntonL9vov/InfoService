@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request, Response
 from sqlalchemy import select
 
 from src.infoservice.credentials import delete_deepseek_key, save_deepseek_key
 from src.infoservice.db.models import LLMCredential
-from src.infoservice.web.dependencies import (
-    AuthenticatedContext,
-    get_authenticated_context,
-)
+from src.infoservice.web.dependencies import AuthenticatedDependency
 from src.infoservice.web.schemas import (
     DeepSeekCredentialRequest,
     DeepSeekCredentialStatus,
@@ -20,7 +17,7 @@ router = APIRouter(prefix="/credentials/deepseek")
 
 @router.get("", response_model=DeepSeekCredentialStatus)
 async def get_deepseek_credential(
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> DeepSeekCredentialStatus:
     credential = (
         await context.session.execute(
@@ -48,7 +45,7 @@ async def get_deepseek_credential(
 async def put_deepseek_credential(
     payload: DeepSeekCredentialRequest,
     request: Request,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> DeepSeekCredentialStatus:
     key = payload.key.get_secret_value()
     credential = await save_deepseek_key(
@@ -68,7 +65,7 @@ async def put_deepseek_credential(
 
 @router.delete("", status_code=204)
 async def delete_deepseek_credential(
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> Response:
     await delete_deepseek_key(context.session, context.user)
     return Response(status_code=204)

@@ -101,6 +101,20 @@ async def test_put_short_key_returns_only_non_secret_mask(
     assert stored.key_mask == "…"
 
 
+async def test_put_rejects_oversized_key_before_provider_call(api_client, verifier):
+    secret = "s" * 4097
+
+    response = await api_client.put(
+        "/api/v1/credentials/deepseek",
+        json={"key": secret},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["fields"] == {"key": "Некорректное значение"}
+    assert secret not in response.text
+    verifier.verify.assert_not_called()
+
+
 async def test_put_resets_replaced_credential_status_and_enables_owned_reports_only(
     api_client, session, user, second_user, stored_credential, verifier
 ):

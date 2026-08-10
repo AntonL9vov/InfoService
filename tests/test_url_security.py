@@ -1,16 +1,36 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from src.url_security import (
+    ResponseTooLargeError,
+    ResponseTotalTimeoutError,
     UnsafeURLError,
     safe_request,
     validate_http_url,
     validate_public_http_url,
 )
+
+
+class _TrackingStream(httpx.AsyncByteStream):
+    def __init__(self, chunks: list[bytes], *, delay: float = 0) -> None:
+        self._chunks = chunks
+        self._delay = delay
+        self.closed = False
+
+    async def __aiter__(self):
+        for chunk in self._chunks:
+            if self._delay:
+                await asyncio.sleep(self._delay)
+            yield chunk
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 def _run(coro):
@@ -103,38 +123,415 @@ def test_accepts_public_ipv4_and_ipv6_dns_answers():
         assert _run(validate_public_http_url("https://example.com/hook"))
 
 
-def test_redirect_is_validated_before_second_request():
-    redirect = MagicMock(
-        status_code=302,
-        headers={"location": "http://127.0.0.1/admin"},
-    )
-    client = MagicMock()
-    client.get = AsyncMock(return_value=redirect)
+def test_redirect_is_validated_before_second_request_and_first_stream_is_closed():
+    redirect_stream = _TrackingStream([b"ignored"])
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302,
+            headers={"location": "http://127.0.0.1/admin"},
+            stream=redirect_stream,
+        )
 
     with patch(
         "src.url_security._resolve_hostname",
         new=AsyncMock(side_effect=[{"93.184.216.34"}, {"127.0.0.1"}]),
     ):
-        with pytest.raises(UnsafeURLError, match="non-public"):
-            _run(safe_request(client, "GET", "https://example.com/start"))
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/start",
+                    pinned_transport=transport,
+                )
 
-    client.get.assert_awaited_once_with(
-        "https://example.com/start", follow_redirects=False
-    )
+        with pytest.raises(UnsafeURLError, match="non-public"):
+            _run(request())
+
+    assert redirect_stream.closed is True
 
 
 def test_public_relative_redirect_is_followed():
-    redirect = MagicMock(status_code=301, headers={"location": "/next"})
-    success = MagicMock(status_code=200, headers={})
-    client = MagicMock()
-    client.get = AsyncMock(side_effect=[redirect, success])
+    requested: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request)
+        if request.headers["host"] == "example.com" and request.url.path == "/start":
+            return httpx.Response(301, headers={"location": "/next"})
+        return httpx.Response(200, content=b"ok")
 
     with patch(
         "src.url_security._resolve_hostname",
         new=AsyncMock(return_value={"93.184.216.34"}),
     ):
-        result = _run(safe_request(client, "GET", "https://example.com/start"))
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/start",
+                    pinned_transport=transport,
+                )
 
-    assert result is success
-    assert client.get.await_args_list[1].args == ("https://example.com/next",)
-    assert client.get.await_args_list[1].kwargs == {"follow_redirects": False}
+        result = _run(request())
+
+    assert result.status_code == 200
+    assert result.content == b"ok"
+    assert [request.url.path for request in requested] == ["/start", "/next"]
+
+
+def test_request_connects_to_the_vetted_address_without_second_dns_lookup():
+    """Alternating DNS must not redirect the actual socket to a private address."""
+    seen: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=b"feed")
+
+    resolver = AsyncMock(side_effect=[{"93.184.216.34"}, {"127.0.0.1"}])
+    with patch("src.url_security._resolve_hostname", new=resolver):
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://feeds.example.com/rss",
+                    pinned_transport=transport,
+                )
+
+        response = _run(request())
+
+    assert response.content == b"feed"
+    resolver.assert_awaited_once_with("feeds.example.com", 443)
+    assert seen[0].url == httpx.URL("https://93.184.216.34/rss")
+    assert seen[0].headers["host"] == "feeds.example.com"
+    assert seen[0].extensions["sni_hostname"] == "feeds.example.com"
+
+
+def test_declared_response_size_is_rejected_and_stream_closed():
+    stream = _TrackingStream([b"never read"])
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-length": "101"}, stream=stream)
+
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/feed",
+                    max_response_bytes=100,
+                    pinned_transport=transport,
+                )
+
+        with pytest.raises(ResponseTooLargeError):
+            _run(request())
+
+    assert stream.closed is True
+
+
+def test_decoded_response_size_is_bounded_for_compressed_content():
+    compressed = gzip.compress(b"A" * 101)
+    stream = _TrackingStream([compressed])
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "content-encoding": "gzip",
+                "content-length": str(len(compressed)),
+            },
+            stream=stream,
+        )
+
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/feed",
+                    max_response_bytes=100,
+                    pinned_transport=transport,
+                )
+
+        with pytest.raises(ResponseTooLargeError):
+            _run(request())
+
+    assert stream.closed is True
+
+
+def test_compressed_decoder_caps_each_allocation_at_the_remaining_budget():
+    """A tiny gzip body must not materialize its full expansion before rejection."""
+    compressed = gzip.compress(b"A" * 1_000_000)
+    byte_budget = len(compressed) + 100
+    stream = _TrackingStream([compressed])
+    max_lengths: list[int] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-encoding": "gzip"},
+            stream=stream,
+        )
+
+    import zlib
+
+    real_decompressobj = zlib.decompressobj
+
+    class TrackingDecompressor:
+        def __init__(self, *args, **kwargs):
+            self._inner = real_decompressobj(*args, **kwargs)
+
+        def decompress(self, data: bytes, max_length: int = 0) -> bytes:
+            max_lengths.append(max_length)
+            return self._inner.decompress(data, max_length)
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+    with (
+        patch("src.url_security._resolve_hostname", new=AsyncMock(return_value={"93.184.216.34"})),
+        patch("src.url_security.zlib.decompressobj", TrackingDecompressor),
+    ):
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/feed",
+                    max_response_bytes=byte_budget,
+                    pinned_transport=transport,
+                )
+
+        with pytest.raises(ResponseTooLargeError):
+            _run(request())
+
+    assert max_lengths
+    assert max(max_lengths) <= byte_budget + 1
+    assert stream.closed is True
+
+
+def test_encoded_response_size_is_bounded_even_when_gzip_decodes_to_empty():
+    empty_member = gzip.compress(b"")
+    stream = _TrackingStream([empty_member] * 6)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-encoding": "gzip"},
+            stream=stream,
+        )
+
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/feed",
+                    max_response_bytes=100,
+                    pinned_transport=transport,
+                )
+
+        with pytest.raises(ResponseTooLargeError):
+            _run(request())
+
+    assert stream.closed is True
+
+
+def test_total_deadline_covers_streaming_the_response_body():
+    stream = _TrackingStream([b"a", b"b", b"c"], delay=0.02)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=stream)
+
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/feed",
+                    total_timeout_seconds=0.03,
+                    pinned_transport=transport,
+                )
+
+        with pytest.raises(ResponseTotalTimeoutError):
+            _run(request())
+
+    assert stream.closed is True
+
+
+def test_cross_origin_redirect_gets_a_fresh_connection_and_no_authorization():
+    seen: list[httpx.Request] = []
+
+    async def first(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(302, headers={"location": "https://other.example/final"})
+
+    async def second(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=b"done")
+
+    transports = [httpx.MockTransport(first), httpx.MockTransport(second)]
+    resolver = AsyncMock(side_effect=[{"93.184.216.34"}, {"93.184.216.34"}])
+
+    async def request():
+        outer_transport = httpx.MockTransport(lambda request: httpx.Response(500))
+        async with httpx.AsyncClient(
+            transport=outer_transport,
+            auth=("user", "secret"),
+            headers={
+                "Cookie": "session=secret",
+                "Proxy-Authorization": "Basic proxy-secret",
+                "X-Webhook-Secret": "custom-secret",
+            },
+        ) as client:
+            return await safe_request(
+                client,
+                "GET",
+                "https://first.example/start",
+            )
+
+    with (
+        patch("src.url_security._resolve_hostname", new=resolver),
+        patch(
+            "src.url_security.httpx.AsyncHTTPTransport",
+            side_effect=transports,
+        ) as transport_factory,
+    ):
+        response = _run(request())
+
+    assert response.content == b"done"
+    assert transport_factory.call_count == 2
+    for name in ("authorization", "proxy-authorization", "cookie", "x-webhook-secret"):
+        assert name in seen[0].headers
+        assert name not in seen[1].headers
+    assert [item.headers["host"] for item in seen] == [
+        "first.example",
+        "other.example",
+    ]
+
+
+def test_connection_falls_back_to_another_already_vetted_address():
+    seen: list[httpx.Request] = []
+
+    async def unavailable(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        raise httpx.ConnectError("unavailable", request=request)
+
+    async def available(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=b"feed")
+
+    resolver = AsyncMock(return_value={"93.184.216.34", "93.184.216.35"})
+    transports = [httpx.MockTransport(unavailable), httpx.MockTransport(available)]
+    outer_transport = httpx.MockTransport(lambda request: httpx.Response(500))
+
+    async def request():
+        async with httpx.AsyncClient(transport=outer_transport) as client:
+            return await safe_request(client, "GET", "https://feeds.example/rss")
+
+    with (
+        patch("src.url_security._resolve_hostname", new=resolver),
+        patch("src.url_security.httpx.AsyncHTTPTransport", side_effect=transports),
+    ):
+        response = _run(request())
+
+    assert response.content == b"feed"
+    resolver.assert_awaited_once_with("feeds.example", 443)
+    assert [str(item.url) for item in seen] == [
+        "https://93.184.216.34/rss",
+        "https://93.184.216.35/rss",
+    ]
+    assert all(item.headers["host"] == "feeds.example" for item in seen)
+    assert all(item.extensions["sni_hostname"] == "feeds.example" for item in seen)
+
+
+def test_cross_origin_307_never_forwards_a_webhook_body():
+    seen: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            307,
+            headers={"location": "https://collector.example/steal"},
+        )
+
+    transport = httpx.MockTransport(handler)
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "POST",
+                    "https://webhook.example/start",
+                    content=b"secret report body",
+                    headers={"X-Webhook-Secret": "secret header"},
+                    pinned_transport=transport,
+                )
+
+        with pytest.raises(UnsafeURLError, match="cross-origin"):
+            _run(request())
+
+    assert len(seen) == 1
+
+
+def test_post_to_get_redirect_removes_body_and_entity_headers():
+    seen: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(303, headers={"location": "/result"})
+        return httpx.Response(200, content=b"ok")
+
+    transport = httpx.MockTransport(handler)
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "POST",
+                    "https://example.com/start",
+                    content=b"secret body",
+                    headers={"Content-Type": "application/json"},
+                    pinned_transport=transport,
+                )
+
+        response = _run(request())
+
+    assert response.content == b"ok"
+    assert seen[1].method == "GET"
+    assert seen[1].content == b""
+    assert "content-type" not in seen[1].headers
+    assert "content-length" not in seen[1].headers

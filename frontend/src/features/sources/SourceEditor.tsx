@@ -25,6 +25,7 @@ type SourceEditorProps = {
   onCancel?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
+  listMutationLock?: { current: boolean };
   suspended?: boolean;
 };
 
@@ -122,6 +123,12 @@ function validationErrors(definition: SourceFormDefinition, draft: SourceDraft):
       errors[field.name] = `Минимум ${field.constraints.min_length}`;
     } else if (field.constraints.max_length !== undefined && length > field.constraints.max_length) {
       errors[field.name] = `Не более ${field.constraints.max_length}`;
+    } else if (
+      field.input_type === "string_list"
+      && field.constraints.item_max_length !== undefined
+      && list.some((item) => item.length > field.constraints.item_max_length!)
+    ) {
+      errors[field.name] = `Каждое значение — не более ${field.constraints.item_max_length}`;
     }
   }
   return errors;
@@ -211,6 +218,7 @@ export function SourceEditor({
   onCancel,
   onDirtyChange,
   onBusyChange,
+  listMutationLock,
   suspended = false,
 }: SourceEditorProps) {
   const idPrefix = useId();
@@ -225,7 +233,8 @@ export function SourceEditor({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [createUncertain, setCreateUncertain] = useState(false);
-  const mutationLock = useRef(false);
+  const localMutationLock = useRef(false);
+  const mutationLock = listMutationLock ?? localMutationLock;
   const suspendedRef = useRef(suspended);
   const reconciliationLock = useRef(false);
   const uncertainPayload = useRef<SourceWriteRequest | null>(null);
@@ -237,8 +246,11 @@ export function SourceEditor({
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+    return () => {
+      mounted.current = false;
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
 
   useEffect(() => {
     if (previousFingerprint.current === incomingFingerprint) return;
@@ -273,10 +285,6 @@ export function SourceEditor({
   useEffect(() => {
     onDirtyChange?.(changed);
   }, [changed, onDirtyChange]);
-
-  useEffect(() => {
-    onBusyChange?.(saving || createUncertain);
-  }, [createUncertain, onBusyChange, saving]);
 
   const update = useCallback((fieldName: string, value: DynamicFieldValue) => {
     setDraft((current) => ({ ...current, [fieldName]: value }));
@@ -329,6 +337,7 @@ export function SourceEditor({
     setAttempted(true);
     if (!valid || !dirty || saving || createUncertain || mutationLock.current || suspendedRef.current) return;
     mutationLock.current = true;
+    onBusyChange?.(true);
     const requestGeneration = generation.current;
     const payload = {
       ...writeRequest(definition, draft),
@@ -368,8 +377,9 @@ export function SourceEditor({
     } finally {
       mutationLock.current = false;
       if (mounted.current && generation.current === requestGeneration) setSaving(false);
+      onBusyChange?.(uncertainPayload.current !== null);
     }
-  }, [adopt, createUncertain, definition, dirty, draft, reconcile, reportId, saving, serverSource, valid]);
+  }, [adopt, createUncertain, definition, dirty, draft, mutationLock, onBusyChange, reconcile, reportId, saving, serverSource, valid]);
 
   useEffect(() => telegram.bindMainButton({
     text: "Сохранить источник",
@@ -383,7 +393,9 @@ export function SourceEditor({
   const retryReconciliation = useCallback(async () => {
     const payload = uncertainPayload.current;
     if (!payload || mutationLock.current || reconciliationLock.current || suspendedRef.current) return;
+    mutationLock.current = true;
     reconciliationLock.current = true;
+    onBusyChange?.(true);
     try {
       const matched = await reconcile(payload, generation.current);
       if (!matched && mounted.current) {
@@ -395,8 +407,10 @@ export function SourceEditor({
       }
     } finally {
       reconciliationLock.current = false;
+      mutationLock.current = false;
+      onBusyChange?.(uncertainPayload.current !== null);
     }
-  }, [reconcile]);
+  }, [mutationLock, onBusyChange, reconcile]);
 
   const fields = definition.fields.filter((field) => (
     (!field.advanced || advancedOpen) && fieldIsVisible(definition, field, draft)

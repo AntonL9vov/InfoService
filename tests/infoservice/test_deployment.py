@@ -113,6 +113,8 @@ def test_ci_workflow_gates_private_self_hosted_deploy_to_main():
     test_job = workflow.split("  test:", 1)[1].split("\n  deploy:", 1)[0]
 
     assert "workflow_dispatch:" in workflow
+    assert "merge_group:" in workflow
+    assert "types: [checks_requested]" in workflow
     assert "permissions:\n  contents: read" in workflow
     assert "needs: test" in workflow
     assert "runs-on: [self-hosted, linux, x64, infoservice-production]" in workflow
@@ -134,6 +136,7 @@ def test_ci_workflow_gates_private_self_hosted_deploy_to_main():
     assert "cache: npm" in test_job
     assert "cache-dependency-path: frontend/package-lock.json" in test_job
 
+    e2e_script = (ROOT / "scripts" / "run_mini_app_e2e.sh").read_text()
     required_commands = (
         "npm ci",
         "npx playwright install --with-deps chromium",
@@ -145,17 +148,29 @@ def test_ci_workflow_gates_private_self_hosted_deploy_to_main():
         "npm run e2e",
     )
     for command in required_commands:
-        assert command in test_job
+        assert command in test_job or command in e2e_script
     assert test_job.index("npm ci") < test_job.index("npm test")
     assert test_job.index("npm test") < test_job.index("npm run typecheck")
     assert test_job.index("npm run typecheck") < test_job.index("npm run build")
     assert test_job.index("npm run build") < test_job.index("uv run pytest -q")
-    assert test_job.index("uv run pytest -q") < test_job.index("npm run e2e")
+    assert test_job.index("uv run pytest -q") < test_job.index("bash ../scripts/run_mini_app_e2e.sh")
     assert "working-directory: frontend" in test_job
     assert "VITE_API_BASE_URL: http://127.0.0.1:8000" in test_job
     assert "MINI_APP_ORIGIN: http://127.0.0.1:4173" in test_job
-    assert "--host 127.0.0.1 --port 4173" in test_job
-    assert "curl --fail --silent http://127.0.0.1:8000/healthz" in test_job
+    assert "bash ../scripts/run_mini_app_e2e.sh" in test_job
+    assert "--host 127.0.0.1 --port 4173" in e2e_script
+    assert "curl --fail --silent http://127.0.0.1:8000/healthz" in e2e_script
+
+
+def test_ci_e2e_cleanup_owns_and_reaps_process_groups():
+    script = (ROOT / "scripts" / "run_mini_app_e2e.sh").read_text()
+
+    assert script.startswith("#!/usr/bin/env bash\nset -Eeuo pipefail")
+    assert script.count("setsid") >= 2
+    assert 'kill -TERM -- "-$api_pgid" "-$frontend_pgid"' in script
+    assert 'kill -KILL -- "-$api_pgid" "-$frontend_pgid"' in script
+    assert 'wait "$api_pid" "$frontend_pid"' in script
+    assert "for _ in {1..50}" in script
 
 
 def test_ci_browser_api_uses_a_valid_synthetic_encryption_key():
@@ -261,7 +276,7 @@ def test_home_server_guide_documents_safe_cicd_database_recovery():
     assert "--env-file /etc/infoservice/infoservice.env" in section_14
     assert "--file /opt/infoservice/docker-compose.yml" in section_14
     assert "export ENV_FILE=/etc/infoservice/infoservice.env" in section_14
-    assert "compose stop bot scheduler worker" in section_14
+    assert "compose stop bot web ngrok scheduler worker" in section_14
     assert "compose up -d postgres" in section_14
     assert "compose ps" in section_14
     assert (
@@ -280,8 +295,54 @@ def test_home_server_guide_documents_safe_cicd_database_recovery():
     assert '[[ "$selected_backup" == /opt/infoservice/backups/* ]]' in section_14
     assert '< "$selected_backup"' in section_14
     assert "compose up -d --wait --wait-timeout 300" in section_14
+    assert section_14.index("compose stop bot web ngrok scheduler worker") < section_14.index("pg_dump")
+    assert section_14.index('< "$selected_backup"') < section_14.index("compose run --rm migrate")
+    assert section_14.index("compose run --rm migrate") < section_14.index("compose up -d --wait --wait-timeout 300")
     assert section_14.count("docker compose") == 2
     assert "\nexit\n" in section_14
+
+
+def test_both_restore_runbooks_stop_writers_before_safety_dump_and_migrate_before_start():
+    guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+    section_9 = guide.split("## 9. Резервные копии и восстановление", 1)[1].split("## 10.", 1)[0]
+    section_14 = guide.split("## 14. Диагностика и восстановление CI/CD", 1)[1]
+
+    for section in (section_9, section_14):
+        stop = section.index("compose stop bot web ngrok scheduler worker")
+        safety_dump = section.index("pre-restore")
+        restore = section.index("< ")
+        migrate = section.index("compose run --rm migrate")
+        health = section.index("compose exec -T postgres pg_isready", migrate)
+        start = section.index("compose up -d --wait --wait-timeout 300\n")
+        assert stop < safety_dump < restore < migrate < health < start
+
+    normal_available = section_9.index("Если текущий PostgreSQL доступен")
+    assert section_9.index("compose stop bot web ngrok scheduler worker") < normal_available
+
+
+def test_pages_git_production_is_gated_by_protected_main_required_check():
+    guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+    pages = guide.split("### 5.2. Опубликовать приватный репозиторий в Cloudflare Pages", 1)[1].split("### 5.3.", 1)[0]
+
+    protection = pages.index("required status check `test`")
+    connection = pages.index("Connect to Git")
+    assert protection < connection
+    assert "merge queue" in pages
+    assert "no bypass" in pages
+    assert "каждый push в production branch" in " ".join(pages.split())
+
+
+def test_ngrok_runbook_domains_match_the_static_pages_connect_policy():
+    guide = (ROOT / "DEPLOY_HOME_SERVER_RU.md").read_text()
+    ngrok = guide.split("### 5.1. Получить постоянный ngrok-домен для API", 1)[1].split("### 5.2.", 1)[0]
+    headers = (ROOT / "frontend" / "public" / "_headers").read_text()
+
+    assert ".ngrok.dev" in ngrok
+    assert ".ngrok-free.app" in ngrok
+    assert "поддерживаются только hostname" in ngrok
+    assert "даже если там показан другой ngrok-суффикс" not in ngrok
+    assert "https://*.ngrok.dev" in headers
+    assert "https://*.ngrok-free.app" in headers
 
 
 def test_home_server_guide_targets_the_private_operations_repository():

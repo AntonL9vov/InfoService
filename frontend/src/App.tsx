@@ -67,12 +67,18 @@ export function App() {
   const [reportError, setReportError] = useState<string | null>(null);
   const [authExpired, setAuthExpired] = useState(false);
   const [confirmCredentialExit, setConfirmCredentialExit] = useState(false);
+  const [editorBusy, setEditorBusy] = useState(false);
   const started = useRef(false);
   const reportRequestId = useRef(0);
   const navigationEpoch = useRef(0);
   const credentialDirtyRef = useRef(false);
+  const editorBusyRef = useRef(false);
   const handleCredentialDirtyChange = useCallback((dirty: boolean) => {
     credentialDirtyRef.current = dirty;
+  }, []);
+  const handleEditorBusyChange = useCallback((busy: boolean) => {
+    editorBusyRef.current = busy;
+    setEditorBusy(busy);
   }, []);
 
   useEffect(() => onUnauthorized(() => setAuthExpired(true)), []);
@@ -110,10 +116,13 @@ export function App() {
     setActiveReport(null);
     setReportError(null);
     credentialDirtyRef.current = false;
+    editorBusyRef.current = false;
+    setEditorBusy(false);
     setConfirmCredentialExit(false);
   }, []);
 
   const goDashboard = useCallback(() => {
+    if (editorBusyRef.current) return;
     if (navigation.screen === "credentials" && credentialDirtyRef.current) {
       setConfirmCredentialExit(true);
       return;
@@ -124,7 +133,7 @@ export function App() {
   useEffect(() => {
     const button = telegram.backButton as BackButtonLike | undefined;
     if (!button) return;
-    if (authExpired || navigation.screen === "dashboard") {
+    if (authExpired || navigation.screen === "dashboard" || editorBusy) {
       button.hide?.();
       return;
     }
@@ -133,7 +142,7 @@ export function App() {
     return () => {
       button.offClick?.(goDashboard);
     };
-  }, [authExpired, goDashboard, navigation.screen]);
+  }, [authExpired, editorBusy, goDashboard, navigation.screen]);
 
   useEffect(() => {
     if (authExpired || navigation.screen === "dashboard") telegram.hideMainButton();
@@ -162,10 +171,7 @@ export function App() {
     if (summary) void openReport(summary);
   }, [bootstrap, navigation, openReport]);
 
-  const handleSaved = useCallback((saved: ReportResponse) => {
-    navigationEpoch.current += 1;
-    setActiveReport(saved);
-    setNavigation({ screen: "report-edit", reportId: saved.id });
+  const handleSaved = useCallback((saved: ReportResponse, editorEpoch: number) => {
     setBootstrap((current) => {
       if (!current) return current;
       const existing = current.reports.find((item) => item.id === saved.id);
@@ -183,15 +189,34 @@ export function App() {
           : [...current.reports, summary],
       };
     });
+    if (navigationEpoch.current !== editorEpoch) return;
+    navigationEpoch.current += 1;
+    setActiveReport(saved);
+    setNavigation({ screen: "report-edit", reportId: saved.id });
   }, []);
 
-  const handleDeleted = useCallback((reportId: string) => {
+  const handleDeleted = useCallback((reportId: string, editorEpoch: number) => {
     setBootstrap((current) => current ? {
       ...current,
       reports: current.reports.filter((item) => item.id !== reportId),
     } : current);
-    goDashboard();
-  }, [goDashboard]);
+    if (navigationEpoch.current === editorEpoch) finishDashboard();
+  }, [finishDashboard]);
+
+  const handleSourceCount = useCallback((reportId: string, sourceCount: number) => {
+    setBootstrap((current) => {
+      if (!current) return current;
+      const report = current.reports.find((item) => item.id === reportId);
+      if (!report || report.source_count === sourceCount) return current;
+      return {
+        ...current,
+        reports: current.reports.map((item) => item.id === reportId ? {
+          ...item,
+          source_count: sourceCount,
+        } : item),
+      };
+    });
+  }, []);
 
   const handleCredentialChanged = useCallback((
     status: DeepSeekCredentialStatus,
@@ -244,7 +269,7 @@ export function App() {
   if (navigation.screen === "report-create") {
     const editorEpoch = navigationEpoch.current;
     return (
-      <AppShell title="Новый отчёт" onBack={goDashboard}>
+      <AppShell title="Новый отчёт" onBack={goDashboard} backDisabled={editorBusy}>
         <ReportEditor
           report={null}
           defaults={{
@@ -254,12 +279,9 @@ export function App() {
           knownReportIds={bootstrap.reports.map((item) => item.id)}
           scheduleKinds={bootstrap.schedule_kinds}
           sourceForms={bootstrap.source_forms}
-          onSaved={(saved) => {
-            if (navigationEpoch.current === editorEpoch) handleSaved(saved);
-          }}
-          onDeleted={(reportId) => {
-            if (navigationEpoch.current === editorEpoch) handleDeleted(reportId);
-          }}
+          onBusyChange={handleEditorBusyChange}
+          onSaved={(saved) => handleSaved(saved, editorEpoch)}
+          onDeleted={(reportId) => handleDeleted(reportId, editorEpoch)}
         />
       </AppShell>
     );
@@ -268,7 +290,7 @@ export function App() {
   if (navigation.screen === "report-edit") {
     const editorEpoch = navigationEpoch.current;
     return (
-      <AppShell title="Настройка отчёта" onBack={goDashboard}>
+      <AppShell title="Настройка отчёта" onBack={goDashboard} backDisabled={editorBusy}>
         {reportLoading ? <div className="screen-state" role="status"><span className="loader" />Загружаем отчёт…</div> : null}
         {reportError ? (
           <div className="screen-state screen-state--error" role="alert">
@@ -286,12 +308,10 @@ export function App() {
             }}
             scheduleKinds={bootstrap.schedule_kinds}
             sourceForms={bootstrap.source_forms}
-            onSaved={(saved) => {
-              if (navigationEpoch.current === editorEpoch) handleSaved(saved);
-            }}
-            onDeleted={(reportId) => {
-              if (navigationEpoch.current === editorEpoch) handleDeleted(reportId);
-            }}
+            onBusyChange={handleEditorBusyChange}
+            onSourceCountChange={(count) => handleSourceCount(activeReport.id, count)}
+            onSaved={(saved) => handleSaved(saved, editorEpoch)}
+            onDeleted={(reportId) => handleDeleted(reportId, editorEpoch)}
           />
         ) : null}
       </AppShell>
@@ -299,14 +319,12 @@ export function App() {
   }
 
   if (navigation.screen === "credentials") {
-    const editorEpoch = navigationEpoch.current;
     return (
-      <AppShell title="API-ключи" onBack={goDashboard}>
+      <AppShell title="API-ключи" onBack={goDashboard} backDisabled={editorBusy}>
         <CredentialEditor
           status={bootstrap.deepseek}
-          onChanged={(status, change) => {
-            if (navigationEpoch.current === editorEpoch) handleCredentialChanged(status, change);
-          }}
+          onChanged={(status, change) => handleCredentialChanged(status, change)}
+          onBusyChange={handleEditorBusyChange}
           onDirtyChange={handleCredentialDirtyChange}
           onUnauthorized={() => setAuthExpired(true)}
           suspended={confirmCredentialExit}

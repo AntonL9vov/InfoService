@@ -3,6 +3,8 @@ name: tests
 on:
   push:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -74,57 +76,7 @@ jobs:
         working-directory: frontend
         env:
           MINI_APP_ORIGIN: http://127.0.0.1:4173
-        run: |
-          set -Eeuo pipefail
-          api_log="$RUNNER_TEMP/infoservice-web-e2e.log"
-          frontend_log="$RUNNER_TEMP/infoservice-frontend-e2e.log"
-
-          (
-            cd ..
-            uv run infoservice-web >"$api_log" 2>&1
-          ) &
-          api_pid=$!
-          npm run preview -- --host 127.0.0.1 --port 4173 --strictPort >"$frontend_log" 2>&1 &
-          frontend_pid=$!
-
-          cleanup() {
-            exit_code=$?
-            trap - EXIT INT TERM
-            kill "$frontend_pid" "$api_pid" 2>/dev/null || true
-            wait "$frontend_pid" "$api_pid" 2>/dev/null || true
-            if (( exit_code != 0 )); then
-              printf '%s\n' '--- API log (last 200 lines) ---' >&2
-              tail -n 200 "$api_log" >&2 || true
-              printf '%s\n' '--- frontend log (last 200 lines) ---' >&2
-              tail -n 200 "$frontend_log" >&2 || true
-            fi
-            exit "$exit_code"
-          }
-          trap cleanup EXIT INT TERM
-
-          ready=0
-          for _ in {1..60}; do
-            if curl --fail --silent http://127.0.0.1:8000/healthz >/dev/null; then
-              ready=1
-              break
-            fi
-            kill -0 "$api_pid" 2>/dev/null || break
-            sleep 1
-          done
-          (( ready == 1 ))
-
-          ready=0
-          for _ in {1..60}; do
-            if curl --fail --silent http://127.0.0.1:4173/ >/dev/null; then
-              ready=1
-              break
-            fi
-            kill -0 "$frontend_pid" 2>/dev/null || break
-            sleep 1
-          done
-          (( ready == 1 ))
-
-          npm run e2e
+        run: bash ../scripts/run_mini_app_e2e.sh
 
   deploy:
     if: >-

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request, Response
 from fastapi.exceptions import RequestValidationError
 
 from src.infoservice.db.repositories.reports import (
@@ -16,10 +16,7 @@ from src.infoservice.sources import (
     SourceValidationError,
     source_display_name,
 )
-from src.infoservice.web.dependencies import (
-    AuthenticatedContext,
-    get_authenticated_context,
-)
+from src.infoservice.web.dependencies import AuthenticatedDependency
 from src.infoservice.web.schemas import SourceResponse, SourceWriteRequest
 
 
@@ -95,7 +92,7 @@ def _normalized_source(
 )
 async def list_sources(
     report_id: UUID,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> list[SourceResponse]:
     sources = await ReportRepository(context.session).list_sources(
         report_id, context.user.id
@@ -112,7 +109,7 @@ async def create_source(
     report_id: UUID,
     payload: SourceWriteRequest,
     request: Request,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> SourceResponse:
     repository = ReportRepository(context.session)
     await repository.get_owned(report_id, context.user.id)
@@ -135,7 +132,7 @@ async def update_source(
     source_id: UUID,
     payload: SourceWriteRequest,
     request: Request,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> SourceResponse:
     repository = ReportRepository(context.session)
     current = await repository.get_source_owned(source_id, context.user.id)
@@ -160,7 +157,7 @@ async def update_source(
 @router.delete("/sources/{source_id}", status_code=204)
 async def delete_source(
     source_id: UUID,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> Response:
     repository = ReportRepository(context.session)
     await repository.get_source_owned(source_id, context.user.id)

@@ -10,6 +10,8 @@ type SourceListProps = {
   definitions?: readonly SourceFormDefinition[];
   initialSources?: SourceResponse[];
   suspended?: boolean;
+  onBusyChange?: (busy: boolean) => void;
+  onCountChange?: (count: number) => void;
 };
 
 type EditorState = { kind: "create" } | { kind: "edit"; sourceId: string };
@@ -30,7 +32,14 @@ function payloadForToggle(source: SourceResponse): SourceWriteRequest {
   };
 }
 
-export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialSources, suspended = false }: SourceListProps) {
+export function SourceList({
+  reportId,
+  definitions = EMPTY_DEFINITIONS,
+  initialSources,
+  suspended = false,
+  onBusyChange,
+  onCountChange,
+}: SourceListProps) {
   const [sources, setSources] = useState<SourceResponse[]>(initialSources ?? []);
   const [loading, setLoading] = useState(initialSources === undefined);
   const [listReady, setListReady] = useState(initialSources !== undefined);
@@ -46,14 +55,21 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
   const [deleting, setDeleting] = useState(false);
   const requestId = useRef(0);
   const editorEpoch = useRef(0);
-  const mutationLocks = useRef(new Set<string>());
+  const listMutationLock = useRef(false);
   const mounted = useRef(true);
   const incomingReportId = useRef(reportId);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+    return () => {
+      mounted.current = false;
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
+
+  useEffect(() => {
+    if (listReady) onCountChange?.(sources.length);
+  }, [listReady, onCountChange, sources.length]);
 
   const load = useCallback(async () => {
     const currentRequest = ++requestId.current;
@@ -81,6 +97,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
       incomingReportId.current = reportId;
       requestId.current += 1;
       editorEpoch.current += 1;
+      listMutationLock.current = false;
       setSources(initialSources ?? []);
       setListReady(initialSources !== undefined);
       setEditor(null);
@@ -114,6 +131,23 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
     });
   };
 
+  const beginMutation = useCallback(() => {
+    if (listMutationLock.current) return false;
+    listMutationLock.current = true;
+    onBusyChange?.(true);
+    return true;
+  }, [onBusyChange]);
+
+  const endMutation = useCallback(() => {
+    listMutationLock.current = false;
+    onBusyChange?.(false);
+  }, [onBusyChange]);
+
+  const handleEditorBusyChange = useCallback((busy: boolean) => {
+    setEditorBusy(busy);
+    onBusyChange?.(busy);
+  }, [onBusyChange]);
+
   const reconcileList = useCallback(async (): Promise<SourceResponse[] | null> => {
     try {
       const listed = await api.request<SourceResponse[]>(`/api/v1/reports/${reportId}/sources`);
@@ -126,9 +160,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
 
   const toggle = useCallback(async (source: SourceResponse) => {
     if (suspended) return;
-    const key = `toggle:${source.id}`;
-    if (mutationLocks.current.has(key) || mutationLocks.current.has(`delete:${source.id}`)) return;
-    mutationLocks.current.add(key);
+    if (!beginMutation()) return;
     markBusy(source.id, true);
     setNotice(null);
     const payload = payloadForToggle(source);
@@ -149,17 +181,15 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
       }
       if (mounted.current && !reconciled) setNotice({ text: messageFor(error) });
     } finally {
-      mutationLocks.current.delete(key);
+      endMutation();
       if (mounted.current) markBusy(source.id, false);
     }
-  }, [reconcileList, suspended]);
+  }, [beginMutation, endMutation, reconcileList, suspended]);
 
   const remove = useCallback(async () => {
     const source = confirmDelete;
     if (!source || suspended) return;
-    const key = `delete:${source.id}`;
-    if (deleting || mutationLocks.current.has(key) || mutationLocks.current.has(`toggle:${source.id}`)) return;
-    mutationLocks.current.add(key);
+    if (deleting || !beginMutation()) return;
     setDeleting(true);
     setNotice(null);
     try {
@@ -179,13 +209,13 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
         if (!removed) setNotice({ text: messageFor(error), action: "delete", source });
       }
     } finally {
-      mutationLocks.current.delete(key);
+      endMutation();
       if (mounted.current) setDeleting(false);
     }
-  }, [confirmDelete, deleting, reconcileList, suspended]);
+  }, [beginMutation, confirmDelete, deleting, endMutation, reconcileList, suspended]);
 
   const openCreate = () => {
-    if (!listReady || loading || loadError || deleting || suspended) return;
+    if (!listReady || loading || loadError || deleting || listMutationLock.current || suspended) return;
     editorEpoch.current += 1;
     setCreateType(definitions[0]?.type ?? "");
     setEditor({ kind: "create" });
@@ -195,7 +225,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
   };
 
   const openEdit = (sourceId: string) => {
-    if (suspended) return;
+    if (suspended || listMutationLock.current) return;
     editorEpoch.current += 1;
     setEditor({ kind: "edit", sourceId });
     setEditorDirty(false);
@@ -218,6 +248,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
     ? (activeSource ? definitionByType.get(activeSource.source_type) : undefined)
     : definitionByType.get(createType);
   const currentEditorEpoch = editorEpoch.current;
+  const listMutationBusy = busyIds.size > 0 || deleting || editorBusy;
 
   return (
     <section className="form-section source-section" aria-labelledby="sources-section">
@@ -229,7 +260,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
         {definitions.length > 0 && !editor ? (
           <button
             className="button button--primary"
-            disabled={!listReady || loading || Boolean(loadError) || deleting || suspended}
+            disabled={!listReady || loading || Boolean(loadError) || listMutationBusy || suspended}
             type="button"
             onClick={openCreate}
           >
@@ -273,18 +304,18 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
                   <button
                     aria-label={`${source.enabled ? "Отключить" : "Включить"} ${source.display_name}`}
                     className="button button--secondary"
-                    disabled={busy || suspended}
+                    disabled={busy || listMutationBusy || suspended}
                     type="button"
                     onClick={() => void toggle(source)}
                   >
                     {busy ? "Обновляем…" : source.enabled ? "Отключить" : "Включить"}
                   </button>
                   {definition ? (
-                    <button aria-label={`Изменить ${source.display_name}`} className="button button--secondary" disabled={busy || suspended} type="button" onClick={() => openEdit(source.id)}>
+                    <button aria-label={`Изменить ${source.display_name}`} className="button button--secondary" disabled={busy || listMutationBusy || suspended} type="button" onClick={() => openEdit(source.id)}>
                       Изменить
                     </button>
                   ) : null}
-                  <button aria-label={`Удалить ${source.display_name}`} className="button button--text-danger" disabled={busy || suspended} type="button" onClick={() => setConfirmDelete(source)}>
+                  <button aria-label={`Удалить ${source.display_name}`} className="button button--text-danger" disabled={busy || listMutationBusy || suspended} type="button" onClick={() => setConfirmDelete(source)}>
                     Удалить
                   </button>
                 </div>
@@ -320,7 +351,8 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
           reportId={reportId}
           source={activeSource}
           knownSourceIds={sources.map((item) => item.id)}
-          onBusyChange={setEditorBusy}
+          listMutationLock={listMutationLock}
+          onBusyChange={handleEditorBusyChange}
           onDirtyChange={setEditorDirty}
           onCancel={closeEditor}
           suspended={suspended || confirmCancel || deleting || Boolean(confirmDelete)}

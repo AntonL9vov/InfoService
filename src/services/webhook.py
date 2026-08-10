@@ -14,9 +14,18 @@ import httpx
 from ..ai.markdown_utils import clean_app_summary_markdown
 from ..models import ContentItem, WebhookConfig
 from ..ai.summarizer import DailySummarizer
-from ..url_security import UnsafeURLError, safe_request, validate_http_url
+from ..url_security import (
+    ResponseTooLargeError,
+    UnsafeURLError,
+    safe_request,
+    validate_http_url,
+)
 
 logger = logging.getLogger(__name__)
+
+_MAX_WEBHOOK_RESPONSE_BYTES = 64 * 1024
+_MAX_WEBHOOK_REDIRECTS = 5
+_WEBHOOK_TOTAL_TIMEOUT_SECONDS = 30.0
 
 
 class WebhookDeliveryStatus(str, Enum):
@@ -604,7 +613,13 @@ class WebhookNotifier:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 if body_content is None:
                     response = await safe_request(
-                        client, "GET", request_url, headers=headers
+                        client,
+                        "GET",
+                        request_url,
+                        headers=headers,
+                        max_redirects=_MAX_WEBHOOK_REDIRECTS,
+                        max_response_bytes=_MAX_WEBHOOK_RESPONSE_BYTES,
+                        total_timeout_seconds=_WEBHOOK_TOTAL_TIMEOUT_SECONDS,
                     )
                 else:
                     response = await safe_request(
@@ -613,10 +628,21 @@ class WebhookNotifier:
                         request_url,
                         content=body_content.encode("utf-8"),
                         headers=headers,
+                        max_redirects=_MAX_WEBHOOK_REDIRECTS,
+                        max_response_bytes=_MAX_WEBHOOK_RESPONSE_BYTES,
+                        total_timeout_seconds=_WEBHOOK_TOTAL_TIMEOUT_SECONDS,
                     )
 
             return self._handle_response_status(response, safe_url)
 
+        except ResponseTooLargeError:
+            self.console.print("[red]Webhook response exceeded the safe size limit.[/red]")
+            logger.error("Webhook response exceeded size limit: URL=%s", safe_url)
+            return WebhookDeliveryResult(
+                WebhookDeliveryStatus.NETWORK_FAILURE,
+                detail="Webhook response exceeded the safe size limit.",
+                error_type="response_too_large",
+            )
         except (httpx.InvalidURL, UnsafeURLError) as e:
             self.console.print(
                 f"[red]Webhook URL is invalid: {e}[/red]"

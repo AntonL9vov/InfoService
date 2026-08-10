@@ -18,6 +18,7 @@ export type CredentialChange = "saved" | "deleted";
 type CredentialEditorProps = {
   status: DeepSeekCredentialStatus;
   onChanged: (status: DeepSeekCredentialStatus, change: CredentialChange) => void;
+  onBusyChange?: (busy: boolean) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onUnauthorized?: () => void;
   suspended?: boolean;
@@ -63,6 +64,7 @@ function validationLabel(status: DeepSeekCredentialStatus): string {
 export function CredentialEditor({
   status,
   onChanged,
+  onBusyChange,
   onDirtyChange,
   onUnauthorized,
   suspended = false,
@@ -101,8 +103,9 @@ export function CredentialEditor({
       generation.current += 1;
       if (input) input.value = "";
       onDirtyChange?.(false);
+      onBusyChange?.(false);
     };
-  }, [onDirtyChange]);
+  }, [onBusyChange, onDirtyChange]);
 
   useEffect(() => telegram.bindClosingConfirmation(hasDraft), [hasDraft]);
 
@@ -110,6 +113,7 @@ export function CredentialEditor({
     const input = inputRef.current;
     if (!input || !input.value || mutationLock.current || suspendedRef.current) return;
     mutationLock.current = "put";
+    onBusyChange?.(true);
     const requestGeneration = generation.current;
     let body = JSON.stringify({ key: input.value });
     setBusy("put");
@@ -140,8 +144,9 @@ export function CredentialEditor({
       body = "";
       if (mutationLock.current === "put") mutationLock.current = null;
       if (mounted.current && generation.current === requestGeneration) setBusy(null);
+      onBusyChange?.(false);
     }
-  }, [clearDraft, onChanged, onUnauthorized]);
+  }, [clearDraft, onBusyChange, onChanged, onUnauthorized]);
 
   const requestSave = useCallback(() => {
     if (!inputRef.current?.value || mutationLock.current || busy || confirmation || suspendedRef.current) return;
@@ -167,6 +172,7 @@ export function CredentialEditor({
   const remove = useCallback(async () => {
     if (!safeStatus.present || mutationLock.current || suspendedRef.current) return;
     mutationLock.current = "delete";
+    onBusyChange?.(true);
     const requestGeneration = generation.current;
     setBusy("delete");
     setNotice(null);
@@ -196,8 +202,9 @@ export function CredentialEditor({
     } finally {
       if (mutationLock.current === "delete") mutationLock.current = null;
       if (mounted.current && generation.current === requestGeneration) setBusy(null);
+      onBusyChange?.(false);
     }
-  }, [adoptDeleted, onUnauthorized, safeStatus.present]);
+  }, [adoptDeleted, onBusyChange, onUnauthorized, safeStatus.present]);
 
   const retrySave = () => {
     if (suspendedRef.current) return;

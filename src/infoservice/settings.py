@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     mini_app_url: AnyHttpUrl | None = None
     mini_app_origin: AnyHttpUrl | None = None
     telegram_init_data_max_age_seconds: int = 3600
+    mini_app_max_request_body_bytes: int = Field(default=64 * 1024, ge=1)
 
     @field_validator("mini_app_origin")
     @classmethod

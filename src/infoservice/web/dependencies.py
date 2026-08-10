@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import Header, Request
+from fastapi import Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infoservice.db.models import User
@@ -48,3 +48,9 @@ async def get_authenticated_context(
         except Exception:
             await session.rollback()
             raise
+
+
+AuthenticatedDependency = Annotated[
+    AuthenticatedContext,
+    Depends(get_authenticated_context, scope="function"),
+]

@@ -5,7 +5,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from src.infoservice.errors import Conflict, LimitExceeded, NotFound
-from src.infoservice.web.dependencies import AuthenticatedContext, get_authenticated_context
+from src.infoservice.web.dependencies import AuthenticatedDependency, get_authenticated_context
 
 
 pytestmark = pytest.mark.asyncio
@@ -39,7 +39,9 @@ async def test_error_envelope_does_not_echo_secret(unauthenticated_client):
 )
 async def test_domain_errors_use_stable_envelopes(api_client, error, status, code):
     """Leaking framework error shapes would make expected domain failures unstable."""
-    router = APIRouter(dependencies=[Depends(get_authenticated_context)])
+    router = APIRouter(
+        dependencies=[Depends(get_authenticated_context, scope="function")]
+    )
 
     @router.get(f"/api/v1/test-{code}")
     async def fail() -> None:
@@ -54,7 +56,9 @@ async def test_domain_errors_use_stable_envelopes(api_client, error, status, cod
 
 async def test_request_validation_errors_are_keyed_by_stable_field_name(api_client):
     """Returning raw Pydantic input values or locations would expose data and hinder inline errors."""
-    router = APIRouter(dependencies=[Depends(get_authenticated_context)])
+    router = APIRouter(
+        dependencies=[Depends(get_authenticated_context, scope="function")]
+    )
 
     @router.post("/api/v1/test-validation")
     async def validate(payload: ValidationPayload) -> dict[str, str]:
@@ -76,10 +80,12 @@ async def test_request_validation_errors_are_keyed_by_stable_field_name(api_clie
 
 async def test_unknown_exception_is_generic_and_redacted(api_client, user):
     """Returning repr or text from an unexpected exception would leak secrets."""
-    router = APIRouter(dependencies=[Depends(get_authenticated_context)])
+    router = APIRouter(
+        dependencies=[Depends(get_authenticated_context, scope="function")]
+    )
 
     @router.get("/api/v1/test-unknown")
-    async def fail(context: AuthenticatedContext = Depends(get_authenticated_context)) -> None:
+    async def fail(context: AuthenticatedDependency) -> None:
         raise RuntimeError("database-url-and-secret-key")
 
     api_client._transport.app.include_router(router)

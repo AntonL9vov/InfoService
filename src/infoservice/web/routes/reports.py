@@ -3,12 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Response
 from fastapi.exceptions import RequestValidationError
 
 from src.infoservice.db.repositories.reports import ReportRepository
 from src.infoservice.scheduling.calculator import ScheduleSpec, ScheduleValidationError, next_occurrence
-from src.infoservice.web.dependencies import AuthenticatedContext, get_authenticated_context
+from src.infoservice.web.dependencies import AuthenticatedDependency
 from src.infoservice.web.schemas import ReportCreateRequest, ReportResponse, ReportUpdateRequest
 
 
@@ -40,7 +40,7 @@ def _schedule_spec(kind: str, value: str, timezone_name: str) -> ScheduleSpec:
 @router.post("", response_model=ReportResponse, status_code=201)
 async def create_report(
     payload: ReportCreateRequest,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> ReportResponse:
     timezone_name = payload.timezone or context.user.timezone
     spec = _schedule_spec(payload.schedule_kind, payload.schedule_value, timezone_name)
@@ -55,7 +55,7 @@ async def create_report(
 @router.get("/{report_id}", response_model=ReportResponse)
 async def get_report(
     report_id: UUID,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> ReportResponse:
     report = await ReportRepository(context.session).get_owned(report_id, context.user.id)
     return ReportResponse.from_report(report)
@@ -65,7 +65,7 @@ async def get_report(
 async def update_report(
     report_id: UUID,
     payload: ReportUpdateRequest,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> ReportResponse:
     repository = ReportRepository(context.session)
     current = await repository.get_owned(report_id, context.user.id)
@@ -97,7 +97,7 @@ async def update_report(
 @router.delete("/{report_id}", status_code=204)
 async def delete_report(
     report_id: UUID,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> Response:
     await ReportRepository(context.session).delete(report_id, context.user.id)
     return Response(status_code=204)

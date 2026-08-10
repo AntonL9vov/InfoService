@@ -278,7 +278,14 @@ async def resolve_rss_name(url: str, client: httpx.AsyncClient | None = None) ->
     owns_client = client is None
     active_client = client or httpx.AsyncClient(timeout=10)
     try:
-        response = await safe_request(active_client, "GET", url, max_redirects=5)
+        response = await safe_request(
+            active_client,
+            "GET",
+            url,
+            max_redirects=5,
+            max_response_bytes=2 * 1024 * 1024,
+            total_timeout_seconds=10.0,
+        )
         response.raise_for_status()
         parsed = feedparser.parse(response.content)
         title = str(parsed.feed.get("title", "")).strip()

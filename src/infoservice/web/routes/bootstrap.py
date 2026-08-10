@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from sqlalchemy import func, select
 
 from src.infoservice.db.models import LLMCredential, Source
 from src.infoservice.db.repositories.reports import ReportRepository
-from src.infoservice.web.dependencies import AuthenticatedContext, get_authenticated_context
+from src.infoservice.web.dependencies import AuthenticatedDependency
 from src.infoservice.web.schemas import BootstrapResponse, DeepSeekCredentialStatus, ReportSummary, UserSummary
 from src.infoservice.web.source_forms import available_source_forms
 
@@ -18,7 +18,7 @@ router = APIRouter()
 @router.get("/bootstrap", response_model=BootstrapResponse)
 async def bootstrap(
     request: Request,
-    context: AuthenticatedContext = Depends(get_authenticated_context),
+    context: AuthenticatedDependency,
 ) -> BootstrapResponse:
     reports = await ReportRepository(context.session).list_owned(context.user.id)
     source_counts: dict[UUID, int] = {}

@@ -140,6 +140,7 @@ test("persists an authenticated cross-origin Mini App settings journey", async (
   await expect(page.getByText("E2E RSS", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Назад" }).click();
+  await expect(page.getByRole("button", { name: /E2E report/ })).toContainText("1 источник");
   await page.getByRole("button", { name: "API-ключи" }).click();
   await expect(page.getByText("Ключ не добавлен", { exact: true })).toBeVisible();
   await expect(page.locator(".credential-mask")).toHaveCount(0);
