@@ -49,3 +49,15 @@ async def test_get_or_create_rejects_cross_linked_user_mapping(session: AsyncSes
 
     with pytest.raises(Conflict, match="Этот чат уже привязан к другому пользователю"):
         await repository.get_or_create(10001, 10002)
+
+
+@pytest.mark.asyncio
+async def test_get_by_telegram_user_id_returns_only_the_existing_owner(session: AsyncSession):
+    """Removing the owner filter or auto-creating a record breaks this lookup."""
+    repository = UserRepository(session)
+    owner = await repository.get_or_create(10001, 10001)
+
+    assert await repository.get_by_telegram_user_id(10001) is owner
+
+    with pytest.raises(NotFound, match="Пользователь не найден"):
+        await repository.get_by_telegram_user_id(99999)
