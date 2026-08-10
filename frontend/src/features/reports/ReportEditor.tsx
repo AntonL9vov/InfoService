@@ -22,8 +22,9 @@ export type ReportDraft = {
   timezone: string;
 };
 
-export type ReportResponse = ReportDraft & {
+export type ReportResponse = Omit<ReportDraft, "timezone"> & {
   id: string;
+  timezone: string | null;
   next_run_at: string | null;
 };
 
@@ -33,6 +34,7 @@ type ReportEditorProps = {
   report: ReportResponse | null;
   defaults?: ReportDefaults;
   scheduleKinds?: ScheduleKind[];
+  knownReportIds?: readonly string[];
   onSaved: (report: ReportResponse) => void;
   onDeleted?: (reportId: string) => void;
 };
@@ -51,6 +53,7 @@ type MainButtonLike = {
 };
 
 const DEFAULT_SCHEDULE_KINDS: ScheduleKind[] = ["daily", "weekdays", "weekly", "cron"];
+const EMPTY_REPORT_IDS: readonly string[] = [];
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const WEEKLY_PATTERN = /^(?:mon|tue|wed|thu|fri|sat|sun) (?:[01]\d|2[0-3]):[0-5]\d$/;
 
@@ -88,9 +91,14 @@ function defaultDraft(defaults?: ReportDefaults): ReportDraft {
   };
 }
 
-function draftFromReport(report: ReportResponse): ReportDraft {
+function draftFromReport(report: ReportResponse, fallbackTimezone?: string): ReportDraft {
   const { id: _id, next_run_at: _nextRunAt, ...draft } = report;
-  return { ...draft, categories: [...draft.categories], exclusions: [...draft.exclusions] };
+  return {
+    ...draft,
+    timezone: report.timezone ?? fallbackTimezone ?? "UTC",
+    categories: [...draft.categories],
+    exclusions: [...draft.exclusions],
+  };
 }
 
 function normalizeDraft(draft: ReportDraft): ReportDraft {
@@ -174,7 +182,7 @@ function localizedDate(value: string | null): string {
 }
 
 function initialState(report: ReportResponse | null, defaults?: ReportDefaults) {
-  const draft = report ? draftFromReport(report) : defaultDraft(defaults);
+  const draft = report ? draftFromReport(report, defaults?.timezone) : defaultDraft(defaults);
   return { draft, snapshot: draft };
 }
 
@@ -190,6 +198,7 @@ export function ReportEditor({
   report,
   defaults,
   scheduleKinds = DEFAULT_SCHEDULE_KINDS,
+  knownReportIds = EMPTY_REPORT_IDS,
   onSaved,
   onDeleted,
 }: ReportEditorProps) {
@@ -208,11 +217,16 @@ export function ReportEditor({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const incomingFingerprint = useRef(JSON.stringify(report));
+  const adoptedFingerprint = useRef<string | null>(null);
 
   useEffect(() => {
     const fingerprint = JSON.stringify(report);
     if (fingerprint === incomingFingerprint.current) return;
     incomingFingerprint.current = fingerprint;
+    if (fingerprint === adoptedFingerprint.current) {
+      adoptedFingerprint.current = null;
+      return;
+    }
     const next = initialState(report, defaults);
     setDraft(next.draft);
     setSnapshot(next.snapshot);
@@ -248,31 +262,60 @@ export function ReportEditor({
     setNotice(null);
   }, []);
 
+  const adoptSaved = useCallback((saved: ReportResponse) => {
+    adoptedFingerprint.current = JSON.stringify(saved);
+    const savedDraft = draftFromReport(saved, defaults?.timezone);
+    setDraft(savedDraft);
+    setSnapshot(savedDraft);
+    setCategoriesText(savedDraft.categories.join(", "));
+    setExclusionsText(savedDraft.exclusions.join(", "));
+    setNumericText(numericTextFromDraft(savedDraft));
+    setServerReport(saved);
+    setTouched({});
+    setAttempted(false);
+    setNotice({ kind: "success", text: "Сохранено" });
+    onSaved(saved);
+  }, [defaults?.timezone, onSaved]);
+
   const reconcileAfterNetworkFailure = useCallback(async (submitted: ReportDraft) => {
     if (!serverReport) return;
     try {
       const fetched = await api.request<ReportResponse>(`/api/v1/reports/${serverReport.id}`);
-      const fetchedDraft = draftFromReport(fetched);
+      const fetchedDraft = draftFromReport(fetched, defaults?.timezone);
       setSnapshot(fetchedDraft);
       setServerReport(fetched);
       if (sameValue(normalizeDraft(fetchedDraft), normalizeDraft(submitted))) {
-        setDraft(fetchedDraft);
-        setCategoriesText(fetchedDraft.categories.join(", "));
-        setExclusionsText(fetchedDraft.exclusions.join(", "));
-        setNumericText(numericTextFromDraft(fetchedDraft));
-        setTouched({});
-        setAttempted(false);
-        setNotice({ kind: "success", text: "Сохранено" });
-        onSaved(fetched);
+        adoptSaved(fetched);
       }
     } catch {
       // The original error remains actionable; a failed reconciliation adds no second error.
     }
-  }, [onSaved, serverReport]);
+  }, [adoptSaved, defaults?.timezone, serverReport]);
+
+  const reconcileCreatedAfterNetworkFailure = useCallback(async (submitted: ReportDraft) => {
+    try {
+      const bootstrap = await api.request<{ reports: Array<{ id: string }> }>("/api/v1/bootstrap");
+      const known = new Set(knownReportIds);
+      const candidates = bootstrap.reports.filter((item) => !known.has(item.id));
+      for (const candidate of candidates) {
+        try {
+          const fetched = await api.request<ReportResponse>(`/api/v1/reports/${candidate.id}`);
+          if (sameValue(normalizeDraft(draftFromReport(fetched, defaults?.timezone)), normalizeDraft(submitted))) {
+            adoptSaved(fetched);
+            return;
+          }
+        } catch {
+          // Continue checking other newly visible owned reports.
+        }
+      }
+    } catch {
+      // The original error and dirty draft remain available for explicit retry.
+    }
+  }, [adoptSaved, defaults?.timezone, knownReportIds]);
 
   const save = useCallback(async () => {
     setAttempted(true);
-    if (!valid || !dirty || saving) return;
+    if (!valid || !dirty || saving || deleting || confirmDelete) return;
     const submitted = normalizeDraft(draft);
     const payload = serverReport ? patchPayload(snapshot, submitted) : submitted;
     setSaving(true);
@@ -286,46 +329,37 @@ export function ReportEditor({
           body: JSON.stringify(payload),
         },
       );
-      const savedDraft = draftFromReport(saved);
-      setDraft(savedDraft);
-      setSnapshot(savedDraft);
-      setCategoriesText(savedDraft.categories.join(", "));
-      setExclusionsText(savedDraft.exclusions.join(", "));
-      setNumericText(numericTextFromDraft(savedDraft));
-      setServerReport(saved);
-      setTouched({});
-      setAttempted(false);
-      setNotice({ kind: "success", text: "Сохранено" });
-      onSaved(saved);
+      adoptSaved(saved);
     } catch (error) {
       if (error instanceof ApiError && error.status === 422 && error.fields) {
         setServerErrors(error.fields as FieldErrors);
       }
       setNotice({ kind: "error", text: errorMessage(error) });
-      if (error instanceof ApiError && error.status === 0 && serverReport) {
-        await reconcileAfterNetworkFailure(submitted);
+      if (error instanceof ApiError && error.status === 0) {
+        if (serverReport) await reconcileAfterNetworkFailure(submitted);
+        else await reconcileCreatedAfterNetworkFailure(submitted);
       }
     } finally {
       setSaving(false);
     }
-  }, [dirty, draft, onSaved, reconcileAfterNetworkFailure, saving, serverReport, snapshot, valid]);
+  }, [adoptSaved, confirmDelete, deleting, dirty, draft, reconcileAfterNetworkFailure, reconcileCreatedAfterNetworkFailure, saving, serverReport, snapshot, valid]);
 
   useEffect(() => {
     const button = telegram.mainButton as MainButtonLike | undefined;
     if (!button) return;
     button.setText?.("Сохранить");
     button.show?.();
-    if (valid && dirty && !saving) button.enable?.();
+    if (valid && dirty && !saving && !deleting && !confirmDelete) button.enable?.();
     else button.disable?.();
     button.onClick?.(save);
     return () => {
       button.offClick?.(save);
       button.hide?.();
     };
-  }, [dirty, save, saving, valid]);
+  }, [confirmDelete, deleting, dirty, save, saving, valid]);
 
   const remove = useCallback(async () => {
-    if (!serverReport || deleting) return;
+    if (!serverReport || deleting || saving) return;
     setDeleting(true);
     setNotice(null);
     try {
@@ -349,7 +383,7 @@ export function ReportEditor({
     } finally {
       setDeleting(false);
     }
-  }, [deleting, onDeleted, serverReport]);
+  }, [deleting, onDeleted, saving, serverReport]);
 
   const fieldProps = (key: keyof ReportDraft) => ({
     "aria-describedby": visibleErrors[key] ? `${key}-error` : undefined,
@@ -551,11 +585,11 @@ export function ReportEditor({
       ) : null}
 
       <div className="editor-actions">
-        <button className="button button--primary" type="submit" disabled={!valid || !dirty || saving}>
+        <button className="button button--primary" type="submit" disabled={!valid || !dirty || saving || deleting || confirmDelete}>
           {saving ? "Сохраняем…" : "Сохранить"}
         </button>
         {serverReport ? (
-          <button className="button button--text-danger" type="button" onClick={() => setConfirmDelete(true)}>
+          <button className="button button--text-danger" disabled={saving || deleting} type="button" onClick={() => setConfirmDelete(true)}>
             Удалить отчёт
           </button>
         ) : null}

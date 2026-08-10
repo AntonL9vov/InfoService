@@ -78,6 +78,32 @@ describe("ReportEditor", () => {
     });
   });
 
+  it("focuses the destructive sheet and closes it with Escape", () => {
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} onDeleted={vi.fn()} />);
+    const openDelete = screen.getByRole("button", { name: "Удалить отчёт" });
+    openDelete.focus();
+    fireEvent.click(openDelete);
+
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Да, удалить" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(openDelete);
+  });
+
+  it("keeps focus inside the destructive sheet while deletion is pending", async () => {
+    mockRequest.mockImplementationOnce(() => new Promise(() => undefined));
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} onDeleted={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Удалить отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+
+    const dialog = screen.getByRole("dialog");
+    await screen.findByRole("button", { name: "Удаляем…" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("dialog")).not.toBeNull();
+  });
+
   it("sends all backend fields on create", async () => {
     const created = { ...reportFixture, id: "report-new", custom_instruction: null };
     mockRequest.mockResolvedValueOnce(created);
@@ -136,6 +162,18 @@ describe("ReportEditor", () => {
     expect(screen.getByText("Укажите целое число от 1 до 30")).not.toBeNull();
   });
 
+  it("uses the user fallback when an existing report timezone is null", () => {
+    render(
+      <ReportEditor
+        report={{ ...reportFixture, timezone: null } as unknown as ReportResponse}
+        defaults={{ language: "ru", timezone: "Europe/Samara" }}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    expect(input("Часовой пояс").value).toBe("Europe/Samara");
+  });
+
   it("sends only changed backend fields on patch and adopts the response", async () => {
     mockRequest.mockResolvedValueOnce({
       ...reportFixture,
@@ -155,6 +193,21 @@ describe("ReportEditor", () => {
     expect(JSON.parse(String(request.body))).toEqual({ max_items: 12 });
     expect(input("Название").value).toBe("Нормализованное сервером");
     expect(onSaved).toHaveBeenCalled();
+  });
+
+  it("keeps the saved acknowledgement when the parent adopts the response", async () => {
+    const saved = { ...reportFixture, name: "Серверное имя" };
+    mockRequest.mockResolvedValueOnce(saved);
+    const onSaved = vi.fn();
+    const view = render(<ReportEditor report={reportFixture} onSaved={onSaved} />);
+    fireEvent.change(input("Название"), { target: { value: "Серверное имя" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
+
+    view.rerender(<ReportEditor report={saved} onSaved={onSaved} />);
+    await Promise.resolve();
+
+    expect(screen.getByText("Сохранено")).not.toBeNull();
   });
 
   it("renders keyed 422 errors inline without clearing the draft", async () => {
@@ -200,6 +253,38 @@ describe("ReportEditor", () => {
     await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(2));
     expect(mockRequest).toHaveBeenNthCalledWith(2, "/api/v1/reports/report-1");
     expect(input("Название").value).toBe("Несохранённый текст");
+  });
+
+  it("reconciles an ambiguously created report without retrying POST", async () => {
+    const created = {
+      ...reportFixture,
+      id: "report-new",
+      name: "Новый отчёт",
+      categories: [],
+      exclusions: [],
+      custom_instruction: null,
+    };
+    mockRequest
+      .mockRejectedValueOnce(new ApiError(0, "network_error", "Не удалось выполнить запрос."))
+      .mockResolvedValueOnce({ reports: [{ id: "report-existing" }, { id: "report-new" }] })
+      .mockResolvedValueOnce(created);
+    const onSaved = vi.fn();
+    render(
+      <ReportEditor
+        report={null}
+        defaults={{ language: "ru", timezone: "Europe/Moscow" }}
+        knownReportIds={["report-existing"]}
+        onSaved={onSaved}
+      />,
+    );
+    fireEvent.change(input("Название"), { target: { value: "Новый отчёт" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    expect(await screen.findByText("Сохранено")).not.toBeNull();
+    expect(mockRequest).toHaveBeenNthCalledWith(2, "/api/v1/bootstrap");
+    expect(mockRequest).toHaveBeenNthCalledWith(3, "/api/v1/reports/report-new");
+    expect(mockRequest.mock.calls.filter(([path]) => path === "/api/v1/reports")).toHaveLength(1);
+    expect(onSaved).toHaveBeenCalledWith(created);
   });
 
   it("disables saving for pristine or invalid drafts", () => {
@@ -250,5 +335,42 @@ describe("ReportEditor", () => {
     unmount();
     expect(mainButton.offClick).toHaveBeenCalled();
     expect(mainButton.hide).toHaveBeenCalled();
+  });
+
+  it("prevents Telegram save while delete confirmation is open", async () => {
+    let listener: (() => void) | undefined;
+    const actions: string[] = [];
+    const mainButton = {
+      setText: vi.fn(),
+      show: vi.fn(),
+      hide: vi.fn(),
+      enable: vi.fn(() => actions.push("enable")),
+      disable: vi.fn(() => actions.push("disable")),
+      onClick: vi.fn((next: () => void) => { listener = next; }),
+      offClick: vi.fn(),
+    };
+    window.Telegram = {
+      WebApp: {
+        initData: "signed",
+        MainButton: mainButton,
+        ready: vi.fn(),
+        expand: vi.fn(),
+      },
+    };
+    mockRequest.mockResolvedValueOnce(undefined);
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} onDeleted={vi.fn()} />);
+    fireEvent.change(input("Название"), { target: { value: "Грязный черновик" } });
+    expect(actions.at(-1)).toBe("enable");
+
+    fireEvent.click(screen.getByRole("button", { name: "Удалить отчёт" }));
+    expect(actions.at(-1)).toBe("disable");
+    listener?.();
+    expect(mockRequest).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+    await waitFor(() => expect(mockRequest).toHaveBeenCalledWith(
+      "/api/v1/reports/report-1",
+      expect.objectContaining({ method: "DELETE" }),
+    ));
   });
 });

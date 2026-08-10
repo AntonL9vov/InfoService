@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
@@ -157,5 +157,28 @@ describe("App dashboard and navigation", () => {
     await screen.findByRole("heading", { name: "Мои отчёты" });
 
     await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(2));
+  });
+
+  it("ignores a stale report response after another report is opened", async () => {
+    const secondSummary = { ...reportSummary, id: "report-2", name: "AI weekly" };
+    const secondReport = { ...report, id: "report-2", name: "AI weekly" };
+    let resolveFirst: ((value: typeof report) => void) | undefined;
+    let resolveSecond: ((value: typeof report) => void) | undefined;
+    mockRequest
+      .mockResolvedValueOnce({ ...bootstrap, reports: [reportSummary, secondSummary] })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /AI daily/ }));
+    backButton.emitClick();
+    fireEvent.click(await screen.findByRole("button", { name: /AI weekly/ }));
+    await act(async () => { resolveFirst?.(report); });
+
+    expect(screen.queryByDisplayValue("AI daily")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("Загружаем отчёт");
+
+    await act(async () => { resolveSecond?.(secondReport); });
+    expect(await screen.findByDisplayValue("AI weekly")).not.toBeNull();
   });
 });

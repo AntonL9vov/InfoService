@@ -61,6 +61,7 @@ export function App() {
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const started = useRef(false);
+  const reportRequestId = useRef(0);
 
   const loadBootstrap = useCallback(async () => {
     setBootstrapLoading(true);
@@ -82,6 +83,7 @@ export function App() {
   }, [loadBootstrap]);
 
   const goDashboard = useCallback(() => {
+    reportRequestId.current += 1;
     setNavigation({ screen: "dashboard" });
     setActiveReport(null);
     setReportError(null);
@@ -102,17 +104,18 @@ export function App() {
   }, [goDashboard, navigation.screen]);
 
   const openReport = useCallback(async (summary: ReportSummary) => {
+    const requestId = ++reportRequestId.current;
     setNavigation({ screen: "report-edit", reportId: summary.id });
     setActiveReport(null);
     setReportError(null);
     setReportLoading(true);
     try {
       const response = await api.request<ReportResponse>(`/api/v1/reports/${summary.id}`);
-      setActiveReport(response);
+      if (reportRequestId.current === requestId) setActiveReport(response);
     } catch (error) {
-      setReportError(messageFor(error));
+      if (reportRequestId.current === requestId) setReportError(messageFor(error));
     } finally {
-      setReportLoading(false);
+      if (reportRequestId.current === requestId) setReportLoading(false);
     }
   }, []);
 
@@ -183,6 +186,7 @@ export function App() {
             language: bootstrap.user.language === "en" ? "en" : "ru",
             timezone: bootstrap.user.timezone,
           }}
+          knownReportIds={bootstrap.reports.map((item) => item.id)}
           scheduleKinds={bootstrap.schedule_kinds}
           onSaved={handleSaved}
           onDeleted={handleDeleted}
@@ -205,6 +209,10 @@ export function App() {
         {activeReport ? (
           <ReportEditor
             report={activeReport}
+            defaults={{
+              language: bootstrap.user.language === "en" ? "en" : "ru",
+              timezone: bootstrap.user.timezone,
+            }}
             scheduleKinds={bootstrap.schedule_kinds}
             onSaved={handleSaved}
             onDeleted={handleDeleted}

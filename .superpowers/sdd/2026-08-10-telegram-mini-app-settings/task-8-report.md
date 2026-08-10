@@ -143,3 +143,54 @@ Context7 resolved and queried the current primary documentation for:
 - Telegram MainButton/BackButton support is intentionally defensive against a
   missing bridge. Task 10 remains responsible for completing the shared typed
   adapter lifecycle across the credential and source editors.
+
+## Independent review and fix round
+
+An independent review of `604292a..4a488d1` reported no Critical issues and
+five Important plus two Minor edge cases. Each was reproduced or checked
+against the actual backend contract before implementation:
+
+- Backend `ReportResponse.timezone` is nullable. A regression test reproduced
+  the null `.trim()` crash; edit drafts now use the authenticated user's
+  bootstrap timezone as the display/validation fallback.
+- A POST response lost after commit could be retried as a duplicate. Create
+  reconciliation now refetches bootstrap, excludes all IDs known before POST,
+  fetches only newly visible owned reports, and adopts only an exact full-draft
+  match.
+- Late report GET responses could overwrite a newer navigation target. App
+  report loads now use a monotonically increasing request token and ignore
+  stale success, error, and completion state.
+- Parent adoption of a mutation response cleared `Сохранено`. The editor now
+  recognizes the exact locally adopted server fingerprint and keeps the
+  acknowledgement while retaining normal external-prop synchronization.
+- Telegram MainButton could submit while delete confirmation was open. Native
+  and Telegram save controls, report delete, and the confirmation state now
+  mutually exclude concurrent save/delete mutations.
+- `ConfirmSheet` now moves focus inside, traps keyboard focus, closes with
+  Escape only when idle, restores previous focus, and cannot be dismissed
+  while deletion is pending.
+- The visible toggle retains its 30px track but now has a 50×44px interactive
+  target.
+
+Review-fix regression tests were added for nullable timezone, ambiguous create,
+stale report loads, persistent success acknowledgement, save/delete exclusion,
+confirmation focus/Escape, and pending-delete modal behavior.
+
+Final review-fix verification:
+
+```sh
+cd frontend && npm test && npm run typecheck && npm run build && git diff --check
+```
+
+Output, exit 0:
+
+```text
+Test Files  5 passed (5)
+Tests       35 passed (35)
+tsc -b --pretty false
+vite v8.2.1 building client environment for production...
+✓ 23 modules transformed.
+✓ built in 140ms
+```
+
+`git diff --check` also exited 0.
