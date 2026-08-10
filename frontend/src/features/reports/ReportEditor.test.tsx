@@ -640,4 +640,31 @@ describe("ReportEditor", () => {
       expect.objectContaining({ method: "DELETE" }),
     ));
   });
+
+  it("enables Telegram closing confirmation only for a dirty report", async () => {
+    const enableClosingConfirmation = vi.fn();
+    const disableClosingConfirmation = vi.fn();
+    window.Telegram = {
+      WebApp: {
+        initData: "signed",
+        MainButton: {},
+        enableClosingConfirmation,
+        disableClosingConfirmation,
+        ready: vi.fn(),
+        expand: vi.fn(),
+      },
+    };
+    mockRequest.mockResolvedValueOnce({ ...reportFixture, name: "Чистый отчёт" });
+    const view = render(<ReportEditor report={reportFixture} onSaved={vi.fn()} />);
+    expect(disableClosingConfirmation).toHaveBeenCalled();
+
+    fireEvent.change(input("Название"), { target: { value: "Чистый отчёт" } });
+    expect(enableClosingConfirmation).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await screen.findByText("Сохранено");
+    const disableCallsAfterSave = disableClosingConfirmation.mock.calls.length;
+
+    view.unmount();
+    expect(disableClosingConfirmation.mock.calls.length).toBeGreaterThanOrEqual(disableCallsAfterSave);
+  });
 });

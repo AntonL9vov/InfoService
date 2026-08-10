@@ -319,6 +319,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
           onBusyChange={setEditorBusy}
           onDirtyChange={setEditorDirty}
           onCancel={closeEditor}
+          suspended={confirmCancel || deleting || Boolean(confirmDelete)}
           onSaved={(saved) => {
             if (editorEpoch.current !== currentEditorEpoch) return;
             setSources((current) => {

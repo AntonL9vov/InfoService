@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "./api";
 import { App } from "./App";
 
 const { mockRequest } = vi.hoisted(() => ({ mockRequest: vi.fn() }));
@@ -277,5 +278,83 @@ describe("App dashboard and navigation", () => {
     await act(async () => { resolveDelete?.(); });
 
     expect(screen.getByRole("heading", { name: "API-ключи" })).not.toBeNull();
+  });
+
+  it("shows reopen guidance and closes the Mini App after any bootstrap 401", async () => {
+    const close = vi.fn();
+    window.Telegram!.WebApp.close = close;
+    mockRequest.mockRejectedValueOnce(
+      new ApiError(401, "invalid_telegram_auth", "Откройте Mini App заново"),
+    );
+
+    render(<App />);
+
+    expect(await screen.findByText("Откройте Mini App заново")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces an editor with reopen guidance and hides BackButton after a mutation 401", async () => {
+    mockRequest
+      .mockResolvedValueOnce({ ...bootstrap, deepseek: { ...bootstrap.deepseek, present: false, key_mask: null } })
+      .mockRejectedValueOnce(new ApiError(401, "invalid_telegram_auth", "Откройте Mini App заново"));
+    render(<App />);
+    await screen.findByRole("heading", { name: "Мои отчёты" });
+    fireEvent.click(screen.getByRole("button", { name: "API-ключи" }));
+    fireEvent.change(screen.getByLabelText("Новый ключ"), { target: { value: "private-draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить ключ" }));
+
+    expect(await screen.findByText("Откройте Mini App заново")).not.toBeNull();
+    expect(document.body.textContent).not.toContain("private-draft");
+    expect(backButton.hide.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      backButton.show.mock.invocationCallOrder.at(-1) ?? 0,
+    );
+  });
+
+  it("asks before leaving a credential draft and clears it after confirmation", async () => {
+    mockRequest.mockResolvedValueOnce(bootstrap);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Мои отчёты" });
+    fireEvent.click(screen.getByRole("button", { name: "API-ключи" }));
+    const input = screen.getByLabelText("Новый ключ") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "temporary-secret" } });
+
+    act(() => backButton.emitClick());
+    expect(screen.getByRole("dialog").textContent).not.toContain("temporary-secret");
+    expect(screen.getByRole("heading", { name: "API-ключи" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Да, выйти" }));
+
+    expect(await screen.findByRole("heading", { name: "Мои отчёты" })).not.toBeNull();
+    expect(input.value).toBe("");
+    expect(document.body.textContent).not.toContain("temporary-secret");
+  });
+
+  it("adopts credential report-enable and report-disable implications", async () => {
+    const disabledReport = { ...reportSummary, enabled: false };
+    const savedStatus = {
+      ...bootstrap.deepseek,
+      present: true,
+      key_mask: "sk-…next",
+      validation_status: "unknown",
+    };
+    mockRequest
+      .mockResolvedValueOnce({ ...bootstrap, reports: [disabledReport], deepseek: { ...bootstrap.deepseek, present: false, key_mask: null } })
+      .mockResolvedValueOnce(savedStatus)
+      .mockResolvedValueOnce(undefined);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Мои отчёты" });
+    fireEvent.click(screen.getByRole("button", { name: "API-ключи" }));
+    fireEvent.change(screen.getByLabelText("Новый ключ"), { target: { value: "replacement" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить ключ" }));
+    await screen.findByText("sk-…next");
+    backButton.emitClick();
+    expect((await screen.findByRole("button", { name: /AI daily/ })).textContent).toContain("Включён");
+
+    fireEvent.click(screen.getByRole("button", { name: "API-ключи" }));
+    fireEvent.click(screen.getByRole("button", { name: "Удалить ключ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+    await screen.findByText(/DeepSeek удалён/);
+    backButton.emitClick();
+    expect((await screen.findByRole("button", { name: /AI daily/ })).textContent).toContain("Выключен");
   });
 });

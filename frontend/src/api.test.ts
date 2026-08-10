@@ -20,6 +20,7 @@ type ApiModule = {
     message: string,
     fields?: Record<string, string>,
   ) => Error;
+  onUnauthorized?: (listener: () => void) => () => void;
 };
 
 const mockFetch = vi.fn();
@@ -119,6 +120,20 @@ describe("api client", () => {
       code: "validation_error",
       fields: { name: "Обязательное поле" },
     });
+  });
+
+  it("notifies mounted application listeners for every API 401 and cleans subscriptions", async () => {
+    mockFetch.mockResolvedValue(jsonResponse({ error: { code: "expired", message: "expired" } }, 401));
+    const module = await apiModule();
+    const listener = vi.fn();
+    const unsubscribe = module.onUnauthorized!(listener);
+
+    await expect(module.api!.request("/api/v1/bootstrap")).rejects.toMatchObject({ status: 401 });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    await expect(module.api!.request("/api/v1/bootstrap")).rejects.toMatchObject({ status: 401 });
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it("returns a safe ApiError for missing or invalid API configuration and network failures", async () => {

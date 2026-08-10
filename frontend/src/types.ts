@@ -55,6 +55,9 @@ export type TelegramWebApp = {
   MainButton?: object;
   ready(): void;
   expand(): void;
+  close?(): void;
+  enableClosingConfirmation?(): void;
+  disableClosingConfirmation?(): void;
 };
 
 declare global {

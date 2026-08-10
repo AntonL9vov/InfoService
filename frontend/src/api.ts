@@ -3,6 +3,16 @@ import type { ApiErrorFields, ApiErrorPayload } from "./types";
 
 const REOPEN_MINI_APP_MESSAGE = "Откройте Mini App заново";
 const GENERIC_API_ERROR_MESSAGE = "Не удалось выполнить запрос.";
+const unauthorizedListeners = new Set<() => void>();
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => unauthorizedListeners.delete(listener);
+}
+
+function notifyUnauthorized(): void {
+  for (const listener of unauthorizedListeners) listener();
+}
 
 export class ApiError extends Error {
   readonly fields: ApiErrorFields | undefined;
@@ -87,6 +97,7 @@ async function responsePayload(response: Response): Promise<unknown> {
 function apiError(status: number, payload: unknown): ApiError {
   const error = errorPayload(payload);
   if (status === 401) {
+    notifyUnauthorized();
     return new ApiError(
       status,
       error?.code ?? "invalid_telegram_auth",
@@ -110,6 +121,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const initData = telegram.initData();
   if (!initData) {
+    notifyUnauthorized();
     throw new ApiError(401, "missing_telegram_auth", REOPEN_MINI_APP_MESSAGE);
   }
 

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../../api";
 import type { SourceFormDefinition, SourceResponse } from "../../types";
@@ -117,7 +117,10 @@ const rssSource: SourceResponse = {
 describe("SourceEditor", () => {
   beforeEach(() => {
     mockRequest.mockReset();
+    delete window.Telegram;
   });
+
+  afterEach(() => delete window.Telegram);
 
   it.each([rssDefinition, githubDefinition, twitterDefinition])(
     "renders metadata fields and keeps advanced fields collapsed for $type",
@@ -447,5 +450,48 @@ describe("SourceEditor", () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(created));
     expect(onSaved).not.toHaveBeenCalledWith(known);
     expect(mockRequest.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toHaveLength(1);
+  });
+
+  it("owns Telegram MainButton while the source form is active and cleans its dirty lifecycle", async () => {
+    let listener: (() => void) | undefined;
+    const mainButton = {
+      setText: vi.fn(),
+      show: vi.fn(),
+      hide: vi.fn(),
+      enable: vi.fn(),
+      disable: vi.fn(),
+      onClick: vi.fn((next: () => void) => { listener = next; }),
+      offClick: vi.fn((current: () => void) => {
+        if (listener === current) listener = undefined;
+      }),
+    };
+    const enableClosingConfirmation = vi.fn();
+    const disableClosingConfirmation = vi.fn();
+    window.Telegram = {
+      WebApp: {
+        initData: "signed",
+        MainButton: mainButton,
+        enableClosingConfirmation,
+        disableClosingConfirmation,
+        ready: vi.fn(),
+        expand: vi.fn(),
+      },
+    };
+    mockRequest.mockResolvedValueOnce(rssSource);
+    const view = render(<SourceEditor definition={rssDefinition} reportId="report-1" onSaved={vi.fn()} />);
+    expect(mainButton.setText).toHaveBeenCalledWith("Сохранить источник");
+    expect(mainButton.disable).toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Название"), { target: { value: "Python" } });
+    fireEvent.change(screen.getByLabelText("URL"), { target: { value: "https://example.com/feed" } });
+    expect(mainButton.enable).toHaveBeenCalled();
+    expect(enableClosingConfirmation).toHaveBeenCalled();
+    listener?.();
+    expect(await screen.findByText("Сохранено")).not.toBeNull();
+
+    view.unmount();
+    expect(mainButton.offClick).toHaveBeenCalled();
+    expect(mainButton.hide).toHaveBeenCalled();
+    expect(disableClosingConfirmation).toHaveBeenCalled();
   });
 });

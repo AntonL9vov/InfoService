@@ -47,16 +47,6 @@ type TouchedFields = Partial<Record<keyof ReportDraft, boolean>>;
 type NoticeAction = "save" | "reconcile-create" | "reconfirm-delete";
 type Notice = { kind: "error" | "success"; text: string; action?: NoticeAction };
 
-type MainButtonLike = {
-  setText?: (text: string) => void;
-  show?: () => void;
-  hide?: () => void;
-  enable?: () => void;
-  disable?: () => void;
-  onClick?: (callback: () => void) => void;
-  offClick?: (callback: () => void) => void;
-};
-
 const DEFAULT_SCHEDULE_KINDS: ScheduleKind[] = ["daily", "weekdays", "weekly", "cron"];
 const EMPTY_REPORT_IDS: readonly string[] = [];
 const EMPTY_SOURCE_FORMS: readonly SourceFormDefinition[] = [];
@@ -457,19 +447,14 @@ export function ReportEditor({
     }
   }, [adoptSaved, confirmDelete, createUncertain, deleting, dirty, draft, reconcileAfterNetworkFailure, reconcileCreatedAfterNetworkFailure, saving, serverReport, snapshot, valid]);
 
-  useEffect(() => {
-    const button = telegram.mainButton as MainButtonLike | undefined;
-    if (!button) return;
-    button.setText?.("Сохранить");
-    button.show?.();
-    if (valid && dirty && !saving && !deleting && !confirmDelete && !createUncertain) button.enable?.();
-    else button.disable?.();
-    button.onClick?.(save);
-    return () => {
-      button.offClick?.(save);
-      button.hide?.();
-    };
-  }, [confirmDelete, createUncertain, deleting, dirty, save, saving, valid]);
+  useEffect(() => telegram.bindMainButton({
+    text: "Сохранить",
+    enabled: valid && dirty && !saving && !deleting && !confirmDelete && !createUncertain,
+    busy: saving,
+    onClick: save,
+  }, 10), [confirmDelete, createUncertain, deleting, dirty, save, saving, valid]);
+
+  useEffect(() => telegram.bindClosingConfirmation(dirty), [dirty]);
 
   const remove = useCallback(async () => {
     if (!serverReport || deleting || saving || mutationLock.current) return;

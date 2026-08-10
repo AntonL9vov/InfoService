@@ -669,6 +669,91 @@ textarea:focus-visible {
   background: color-mix(in srgb, var(--accent) 3%, var(--surface));
 }
 
+.credential-editor {
+  display: grid;
+  gap: 16px;
+}
+
+.credential-card,
+.credential-impact {
+  display: grid;
+  padding: 20px;
+  gap: 18px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: 0 8px 28px color-mix(in srgb, #18212b 5%, transparent);
+}
+
+.credential-card__heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.credential-card__heading h2 {
+  margin: 3px 0 0;
+  font-size: 1.25rem;
+  letter-spacing: -0.015em;
+}
+
+.credential-card__eyebrow {
+  color: var(--hint);
+  font-size: 0.76rem;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.credential-mask {
+  display: flex;
+  min-height: 58px;
+  padding: 12px 14px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--app-bg) 50%, var(--surface));
+}
+
+.credential-mask span {
+  color: var(--hint);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.credential-mask code {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.94rem;
+  font-weight: 750;
+}
+
+.credential-help,
+.credential-impact p {
+  margin: 0;
+  color: var(--hint);
+  line-height: 1.5;
+}
+
+.credential-impact {
+  gap: 7px;
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--line));
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  box-shadow: none;
+}
+
+.credential-impact strong {
+  font-size: 0.92rem;
+}
+
+.credential-impact p {
+  font-size: 0.84rem;
+}
+
 .source-editor__heading h3 {
   margin: 3px 0 0;
   font-size: 1.05rem;
@@ -813,9 +898,17 @@ textarea:focus-visible {
 
   .source-section__heading,
   .source-card,
-  .source-editor__heading {
+  .source-editor__heading,
+  .credential-card__heading,
+  .credential-mask {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .credential-card,
+  .credential-impact {
+    padding: 17px 15px;
+    border-radius: 17px;
   }
 
   .source-section__heading > .button,

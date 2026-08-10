@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 
 import { ApiError, api } from "../../api";
 import { DynamicField, type DynamicFieldValue } from "../../components/DynamicField";
+import { telegram } from "../../telegram";
 import type {
   SourceFieldDefinition,
   SourceFormDefinition,
@@ -24,6 +25,7 @@ type SourceEditorProps = {
   onCancel?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
+  suspended?: boolean;
 };
 
 const EMPTY_SOURCE_IDS: readonly string[] = [];
@@ -209,6 +211,7 @@ export function SourceEditor({
   onCancel,
   onDirtyChange,
   onBusyChange,
+  suspended = false,
 }: SourceEditorProps) {
   const idPrefix = useId();
   const [serverSource, setServerSource] = useState<SourceResponse | null>(source);
@@ -365,6 +368,15 @@ export function SourceEditor({
       if (mounted.current && generation.current === requestGeneration) setSaving(false);
     }
   }, [adopt, createUncertain, definition, dirty, draft, reconcile, reportId, saving, serverSource, valid]);
+
+  useEffect(() => telegram.bindMainButton({
+    text: "Сохранить источник",
+    enabled: valid && dirty && !saving && !createUncertain && !suspended,
+    busy: saving,
+    onClick: save,
+  }, 20), [createUncertain, dirty, save, saving, suspended, valid]);
+
+  useEffect(() => telegram.bindClosingConfirmation(changed), [changed]);
 
   const retryReconciliation = useCallback(async () => {
     const payload = uncertainPayload.current;

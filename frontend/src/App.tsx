@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, api } from "./api";
+import { ApiError, api, onUnauthorized } from "./api";
 import { AppShell } from "./components/AppShell";
+import { ConfirmSheet } from "./components/ConfirmSheet";
 import { Dashboard } from "./features/dashboard/Dashboard";
+import {
+  CredentialEditor,
+  type CredentialChange,
+  type DeepSeekCredentialStatus,
+} from "./features/credentials/CredentialEditor";
 import {
   ReportEditor,
   type ReportResponse,
@@ -28,12 +34,7 @@ type BootstrapResponse = {
   reports: ReportSummary[];
   source_forms: SourceFormDefinition[];
   schedule_kinds: ScheduleKind[];
-  deepseek: {
-    present: boolean;
-    key_mask: string | null;
-    validation_status: string | null;
-    last_validated_at: string | null;
-  };
+  deepseek: DeepSeekCredentialStatus;
 };
 
 type Navigation =
@@ -61,9 +62,17 @@ export function App() {
   const [activeReport, setActiveReport] = useState<ReportResponse | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [authExpired, setAuthExpired] = useState(false);
+  const [confirmCredentialExit, setConfirmCredentialExit] = useState(false);
   const started = useRef(false);
   const reportRequestId = useRef(0);
   const navigationEpoch = useRef(0);
+  const credentialDirtyRef = useRef(false);
+  const handleCredentialDirtyChange = useCallback((dirty: boolean) => {
+    credentialDirtyRef.current = dirty;
+  }, []);
+
+  useEffect(() => onUnauthorized(() => setAuthExpired(true)), []);
 
   const loadBootstrap = useCallback(async () => {
     setBootstrapLoading(true);
@@ -72,6 +81,7 @@ export function App() {
       const response = await api.request<BootstrapResponse>("/api/v1/bootstrap");
       setBootstrap(response);
     } catch (error) {
+      if (error instanceof ApiError && error.status === 401) setAuthExpired(true);
       setBootstrapError(messageFor(error));
     } finally {
       setBootstrapLoading(false);
@@ -84,18 +94,28 @@ export function App() {
     void loadBootstrap();
   }, [loadBootstrap]);
 
-  const goDashboard = useCallback(() => {
+  const finishDashboard = useCallback(() => {
     navigationEpoch.current += 1;
     reportRequestId.current += 1;
     setNavigation({ screen: "dashboard" });
     setActiveReport(null);
     setReportError(null);
+    credentialDirtyRef.current = false;
+    setConfirmCredentialExit(false);
   }, []);
+
+  const goDashboard = useCallback(() => {
+    if (navigation.screen === "credentials" && credentialDirtyRef.current) {
+      setConfirmCredentialExit(true);
+      return;
+    }
+    finishDashboard();
+  }, [finishDashboard, navigation.screen]);
 
   useEffect(() => {
     const button = telegram.backButton as BackButtonLike | undefined;
     if (!button) return;
-    if (navigation.screen === "dashboard") {
+    if (authExpired || navigation.screen === "dashboard") {
       button.hide?.();
       return;
     }
@@ -104,7 +124,11 @@ export function App() {
     return () => {
       button.offClick?.(goDashboard);
     };
-  }, [goDashboard, navigation.screen]);
+  }, [authExpired, goDashboard, navigation.screen]);
+
+  useEffect(() => {
+    if (authExpired || navigation.screen === "dashboard") telegram.hideMainButton();
+  }, [authExpired, navigation.screen]);
 
   const openReport = useCallback(async (summary: ReportSummary) => {
     navigationEpoch.current += 1;
@@ -159,6 +183,32 @@ export function App() {
     } : current);
     goDashboard();
   }, [goDashboard]);
+
+  const handleCredentialChanged = useCallback((
+    status: DeepSeekCredentialStatus,
+    change: CredentialChange,
+  ) => {
+    setBootstrap((current) => current ? {
+      ...current,
+      deepseek: status,
+      reports: current.reports.map((report) => ({
+        ...report,
+        enabled: change === "saved",
+      })),
+    } : current);
+  }, []);
+
+  if (authExpired) {
+    return (
+      <AppShell title="Сессия истекла">
+        <div className="screen-state screen-state--error" role="alert">
+          <strong>Откройте Mini App заново</strong>
+          <p>Срок действия данных Telegram истёк. Закройте это окно и снова откройте настройки из бота.</p>
+          <button className="button button--primary" type="button" onClick={() => telegram.close()}>Закрыть</button>
+        </div>
+      </AppShell>
+    );
+  }
 
   if (bootstrapLoading && !bootstrap) {
     return (
@@ -240,13 +290,26 @@ export function App() {
   }
 
   if (navigation.screen === "credentials") {
+    const editorEpoch = navigationEpoch.current;
     return (
       <AppShell title="API-ключи" onBack={goDashboard}>
-        <section className="placeholder-card">
-          <span className="placeholder-card__icon" aria-hidden="true">◆</span>
-          <h2>DeepSeek</h2>
-          <p>Управление ключом будет доступно в разделе API-ключей.</p>
-        </section>
+        <CredentialEditor
+          status={bootstrap.deepseek}
+          onChanged={(status, change) => {
+            if (navigationEpoch.current === editorEpoch) handleCredentialChanged(status, change);
+          }}
+          onDirtyChange={handleCredentialDirtyChange}
+          onUnauthorized={() => setAuthExpired(true)}
+        />
+        {confirmCredentialExit ? (
+          <ConfirmSheet
+            title="Выйти без сохранения?"
+            description="Введённый ключ будет удалён из поля и не будет сохранён."
+            confirmLabel="Да, выйти"
+            onCancel={() => setConfirmCredentialExit(false)}
+            onConfirm={finishDashboard}
+          />
+        ) : null}
       </AppShell>
     );
   }
