@@ -209,9 +209,36 @@ async def test_optional_source_can_be_disabled_after_its_gate_is_turned_off(
     assert unavailable_enable.status_code == 422
 
 
-async def test_unsafe_rss_url_returns_redacted_field_error(api_client, report: Report):
-    """Storing a local or credential-bearing feed URL would open an SSRF and secret leak path."""
-    unsafe_url = "http://user:secret-value@localhost/private-feed"
+@pytest.mark.parametrize(
+    "unsafe_url",
+    [
+        "http://localhost/private-feed",
+        "http://127.0.0.1/feed",
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.0.0.1/feed",
+        "http://[::1]/feed",
+    ],
+)
+async def test_unsafe_rss_host_is_rejected_before_storage(
+    api_client,
+    report: Report,
+    unsafe_url: str,
+):
+    """Storing a local or non-public literal feed host would preserve an SSRF config."""
+    payload = source_payload("rss")
+    payload["config"]["url"] = unsafe_url
+
+    response = await api_client.post(
+        f"/api/v1/reports/{report.id}/sources", json=payload
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["fields"] == {"url": "Некорректное значение"}
+
+
+async def test_rss_url_userinfo_returns_redacted_field_error(api_client, report: Report):
+    """Echoing or storing URL userinfo would expose submitted credentials."""
+    unsafe_url = "https://user:secret-value@example.com/private-feed"
     payload = source_payload("rss")
     payload["config"]["url"] = unsafe_url
 

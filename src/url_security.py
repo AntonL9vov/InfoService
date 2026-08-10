@@ -14,6 +14,20 @@ class UnsafeURLError(ValueError):
     """Raised when a URL may target a non-public network resource."""
 
 
+def _is_non_public_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    return (
+        not address.is_global
+        or address.is_loopback
+        or address.is_private
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_reserved
+        or address.is_unspecified
+    )
+
+
 def validate_http_url(url: str) -> str:
     """Validate the non-network portions of an HTTP(S) URL."""
     try:
@@ -34,6 +48,13 @@ def validate_http_url(url: str) -> str:
     hostname = parsed.hostname.rstrip(".").lower()
     if hostname == "localhost" or hostname.endswith(".localhost"):
         raise UnsafeURLError("localhost destinations are not allowed")
+    try:
+        literal_address = ipaddress.ip_address(hostname)
+    except ValueError:
+        pass
+    else:
+        if _is_non_public_address(literal_address):
+            raise UnsafeURLError("URL host is a non-public IP address")
     return url
 
 
@@ -70,15 +91,7 @@ async def validate_public_http_url(url: str) -> str:
             ip = ipaddress.ip_address(address.split("%", 1)[0])
         except ValueError as exc:
             raise UnsafeURLError(f"Resolver returned an invalid address: {address}") from exc
-        if (
-            not ip.is_global
-            or ip.is_loopback
-            or ip.is_private
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
+        if _is_non_public_address(ip):
             raise UnsafeURLError(f"Destination resolves to a non-public address: {address}")
     return url
 

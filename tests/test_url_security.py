@@ -5,7 +5,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.url_security import UnsafeURLError, safe_request, validate_public_http_url
+from src.url_security import (
+    UnsafeURLError,
+    safe_request,
+    validate_http_url,
+    validate_public_http_url,
+)
 
 
 def _run(coro):
@@ -37,15 +42,48 @@ def test_rejects_non_public_ip_destinations(url):
 @pytest.mark.parametrize(
     "url",
     [
+        "http://localhost/feed",
+        "http://127.0.0.1/feed",
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.0.0.1/feed",
+        "http://[::1]/feed",
+    ],
+)
+def test_static_validation_rejects_local_and_non_public_ip_literals(url):
+    """Omitting literal classification would let unsafe source configs reach storage."""
+    with pytest.raises(UnsafeURLError):
+        validate_http_url(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://8.8.8.8/feed",
+        "https://[2606:4700:4700::1111]/feed",
+    ],
+)
+def test_static_validation_accepts_globally_routable_ip_literals(url):
+    """Rejecting every literal would unnecessarily block valid public IPv4 and IPv6 feeds."""
+    assert validate_http_url(url) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
         "http://localhost/",
         "https://service.localhost./hook",
         "ftp://example.com/file",
-        "https://user:secret@example.com/hook",
     ],
 )
 def test_rejects_unsafe_url_forms(url):
     with pytest.raises(UnsafeURLError):
         _run(validate_public_http_url(url))
+
+
+def test_rejects_url_userinfo_separately_from_host_safety():
+    """Removing the userinfo guard would expose credentials even for a public host."""
+    with pytest.raises(UnsafeURLError, match="credentials"):
+        validate_http_url("https://user:secret@example.com/hook")
 
 
 def test_rejects_hostname_when_any_resolved_ip_is_private():
