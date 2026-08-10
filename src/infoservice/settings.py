@@ -1,4 +1,4 @@
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .security.credentials import validate_fernet_key
@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     enable_twitter: bool = False
     enable_openbb: bool = False
     apify_token: SecretStr | None = None
+    mini_app_url: AnyHttpUrl | None = None
+    mini_app_origin: AnyHttpUrl | None = None
+    telegram_init_data_max_age_seconds: int = 3600
 
     @field_validator("app_encryption_key")
     @classmethod

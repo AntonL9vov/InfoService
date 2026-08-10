@@ -1,0 +1,39 @@
+import uvicorn
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from ..settings import Settings
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create the API-only application for the Telegram Mini App."""
+    resolved = settings or Settings()
+    app = FastAPI(
+        title="InfoService Mini App",
+        docs_url=None if resolved.mini_app_url else "/docs",
+        redoc_url=None,
+    )
+
+    if resolved.mini_app_origin:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[str(resolved.mini_app_origin).rstrip("/")],
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "ngrok-skip-browser-warning"],
+        )
+
+    @app.get("/healthz", include_in_schema=False)
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok", "role": "web"}
+
+    return app
+
+
+def main() -> None:
+    uvicorn.run(
+        "src.infoservice.web.app:create_app",
+        factory=True,
+        host="0.0.0.0",
+        port=8000,
+    )

@@ -27,6 +27,8 @@ dependencies = [
     "pydantic-settings>=2.10,<3",
     "cryptography>=45,<47",
     "croniter>=6,<7",
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
 ]
 
 [project.optional-dependencies]
@@ -56,6 +58,7 @@ horizon-webhook = "src.services.webhook_cli:main"
 infoservice-bot = "src.infoservice.bot.app:main"
 infoservice-scheduler = "src.infoservice.scheduling.service:main"
 infoservice-worker = "src.infoservice.execution.worker:main"
+infoservice-web = "src.infoservice.web.app:main"
 
 [build-system]
 requires = ["hatchling"]

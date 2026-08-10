@@ -1,5 +1,5 @@
 import pytest
-from pydantic import ValidationError
+from pydantic import AnyHttpUrl, ValidationError
 
 from src.infoservice.settings import Settings
 
@@ -35,3 +35,24 @@ def test_settings_reject_invalid_app_encryption_key_at_startup(monkeypatch, vali
 
     assert "APP_ENCRYPTION_KEY must be a valid Fernet key" in str(exc.value)
     assert invalid_key not in str(exc.value)
+
+
+def test_mini_app_settings_are_optional(monkeypatch, valid_env):
+    monkeypatch.delenv("MINI_APP_URL", raising=False)
+    monkeypatch.delenv("MINI_APP_ORIGIN", raising=False)
+
+    settings = Settings()
+
+    assert settings.mini_app_url is None
+    assert settings.mini_app_origin is None
+    assert settings.telegram_init_data_max_age_seconds == 3600
+
+
+def test_mini_app_settings_parse_http_urls(monkeypatch, valid_env):
+    monkeypatch.setenv("MINI_APP_URL", "https://infoservice.pages.dev/app")
+    monkeypatch.setenv("MINI_APP_ORIGIN", "https://infoservice.pages.dev")
+
+    settings = Settings()
+
+    assert settings.mini_app_url == AnyHttpUrl("https://infoservice.pages.dev/app")
+    assert settings.mini_app_origin == AnyHttpUrl("https://infoservice.pages.dev/")
