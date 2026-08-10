@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+from cryptography.fernet import Fernet
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -108,6 +110,7 @@ def test_deploy_preserves_backup_before_rollout_and_fourteen_file_retention():
 
 def test_ci_workflow_gates_private_self_hosted_deploy_to_main():
     workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text()
+    test_job = workflow.split("  test:", 1)[1].split("\n  deploy:", 1)[0]
 
     assert "workflow_dispatch:" in workflow
     assert "permissions:\n  contents: read" in workflow
@@ -124,6 +127,45 @@ def test_ci_workflow_gates_private_self_hosted_deploy_to_main():
     assert "uses: actions/checkout@v" not in workflow
     assert "uses: actions/setup-python@v" not in workflow
     assert "uses: astral-sh/setup-uv@v" not in workflow
+
+    setup_node = re.search(r"uses: actions/setup-node@([0-9a-f]{40})", test_job)
+    assert setup_node is not None
+    assert 'node-version: "22"' in test_job
+    assert "cache: npm" in test_job
+    assert "cache-dependency-path: frontend/package-lock.json" in test_job
+
+    required_commands = (
+        "npm ci",
+        "npx playwright install --with-deps chromium",
+        "npm test",
+        "npm run typecheck",
+        "npm run build",
+        "uv run pytest -q",
+        "uv run python scripts/seed_mini_app_e2e.py --reset",
+        "npm run e2e",
+    )
+    for command in required_commands:
+        assert command in test_job
+    assert test_job.index("npm ci") < test_job.index("npm test")
+    assert test_job.index("npm test") < test_job.index("npm run typecheck")
+    assert test_job.index("npm run typecheck") < test_job.index("npm run build")
+    assert test_job.index("npm run build") < test_job.index("uv run pytest -q")
+    assert test_job.index("uv run pytest -q") < test_job.index("npm run e2e")
+    assert "working-directory: frontend" in test_job
+    assert "VITE_API_BASE_URL: http://127.0.0.1:8000" in test_job
+    assert "MINI_APP_ORIGIN: http://127.0.0.1:4173" in test_job
+    assert "--host 127.0.0.1 --port 4173" in test_job
+    assert "curl --fail --silent http://127.0.0.1:8000/healthz" in test_job
+
+
+def test_ci_browser_api_uses_a_valid_synthetic_encryption_key():
+    """An invalid test key makes the E2E API exit before browser readiness."""
+    workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text()
+    test_job = workflow.split("  test:", 1)[1].split("\n  deploy:", 1)[0]
+    match = re.search(r"APP_ENCRYPTION_KEY: ([A-Za-z0-9_=-]+)", test_job)
+
+    assert match is not None
+    Fernet(match.group(1).encode())
 
 
 def test_home_server_guide_documents_private_runner_and_recovery_contract():

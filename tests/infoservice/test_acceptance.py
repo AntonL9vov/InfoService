@@ -6,18 +6,35 @@ capture.  It deliberately never contacts Telegram or a model provider.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.engine import make_url
 
+from src.infoservice.db.models import User
 from src.infoservice.db.repositories.reports import CreateReport, ReportRepository
 from src.infoservice.db.repositories.users import UserRepository
 from src.infoservice.db.session import create_session_factory
 from src.infoservice.errors import NotFound
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SEED_SCRIPT = ROOT / "scripts" / "seed_mini_app_e2e.py"
+
+
+@pytest.fixture(scope="session")
+def database_url() -> str:
+    value = os.getenv("TEST_DATABASE_URL")
+    if not value:
+        pytest.skip("TEST_DATABASE_URL is required for PostgreSQL acceptance coverage")
+    return value
 
 
 @dataclass
@@ -90,3 +107,77 @@ async def test_two_users_receive_only_their_reports(app_harness):
     async with app_harness._factory() as session:
         with pytest.raises(NotFound):
             await ReportRepository(session).get_owned(alice_report.id, bob.id)
+
+
+async def _run_seed(database_url: str | None, *arguments: str):
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+    }
+    if database_url is not None:
+        env["TEST_DATABASE_URL"] = database_url
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        str(SEED_SCRIPT),
+        *arguments,
+        cwd=ROOT,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await process.communicate()
+    return process.returncode, stdout.decode(), stderr.decode()
+
+
+@pytest.mark.asyncio
+async def test_e2e_seed_requires_explicit_test_database_url():
+    """Falling back to DATABASE_URL could erase or contaminate production data."""
+    returncode, stdout, stderr = await _run_seed(None, "--reset")
+
+    assert returncode != 0
+    assert stdout == ""
+    assert "TEST_DATABASE_URL is required" in stderr
+
+
+@pytest.mark.asyncio
+async def test_e2e_seed_refuses_database_without_test_suffix():
+    """Connecting before checking the database suffix could run reset against production."""
+    unsafe_url = make_url(
+        "postgresql+asyncpg://ignored:ignored@127.0.0.1:1/infoservice"
+    ).render_as_string(hide_password=False)
+
+    returncode, stdout, stderr = await _run_seed(unsafe_url, "--reset")
+
+    assert returncode != 0
+    assert stdout == ""
+    assert "database name ending in _test" in stderr
+    assert unsafe_url not in stderr
+
+
+@pytest.mark.asyncio
+async def test_e2e_seed_reset_creates_only_deterministic_telegram_user(
+    app_harness: AppHarness,
+    database_url: str,
+):
+    """A non-resetting or non-deterministic seed would make browser runs contaminate each other."""
+    async with app_harness._factory.begin() as session:
+        session.add(
+            User(
+                telegram_user_id=999999,
+                chat_id=999999,
+                language="en",
+                timezone="UTC",
+            )
+        )
+
+    returncode, stdout, stderr = await _run_seed(database_url, "--reset")
+
+    assert returncode == 0, stderr
+    assert stdout == "Seeded Telegram Mini App E2E user 424242.\n"
+    assert stderr == ""
+    async with app_harness._factory() as session:
+        users = (await session.scalars(select(User))).all()
+    assert [
+        (item.telegram_user_id, item.chat_id, item.language, item.timezone)
+        for item in users
+    ] == [(424242, 424242, "ru", "Europe/Moscow")]

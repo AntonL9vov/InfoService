@@ -148,5 +148,8 @@ def test_failed_start_prints_safe_diagnostics(tmp_path):
 
     assert result.returncode == 17
     log = log_path.read_text()
-    assert "logs --no-color --tail 200 migrate bot scheduler worker" in log
+    assert (
+        "logs --no-color --tail 200 migrate web ngrok bot scheduler worker"
+        in log
+    )
     assert "Deployment failed with exit code 17" in result.stderr

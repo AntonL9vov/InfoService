@@ -283,6 +283,37 @@ production CORS-контракту. Затем откройте Mini App из Te
 DevTools, что HTML загружен с Pages, а `/api/v1/*` — только через заданный ngrok
 API domain.
 
+### 5.4. Выполнить операторский smoke test Mini App
+
+Проверяйте production после того, как Cloudflare Pages собрал `main`, а сервер
+запущен с четырьмя значениями из раздела 5.3. Используйте официальные Telegram
+для мобильного устройства и desktop; не открывайте Pages URL как обычную вкладку
+для проверки Telegram-авторизации.
+
+1. В личном чате с ботом нажмите **«Открыть настройки»**. Web App должен открыть
+   точный `MINI_APP_URL=https://<project>.pages.dev` по HTTPS без страницы
+   предупреждения ngrok и без запроса логина.
+2. Убедитесь, что dashboard показывает только отчёты текущего Telegram-пользователя.
+3. Создайте и измените один отчёт, добавьте RSS-источник, задайте расписание
+   «По будням» на `08:30` и часовой пояс `Europe/Moscow`.
+4. Добавьте или замените ключ DeepSeek. После сохранения должно отображаться
+   только безопасное маскированное значение, но не полный ключ.
+5. Закройте Mini App, снова нажмите **«Открыть настройки»** и проверьте, что
+   отчёт, RSS-источник и расписание загрузились повторно.
+6. Проверьте прежний интерфейс бота: `/reports`, `/sources`, `/settings` и кнопки
+   управления DeepSeek должны продолжать работать. Это также fallback, если
+   Pages или ngrok временно недоступен.
+7. В DevTools Telegram Desktop проверьте, что запросы `/api/v1/*` уходят только
+   на точный API origin из
+   `VITE_API_BASE_URL=https://<assigned>.ngrok-free.app`, а не на Pages origin,
+   localhost или другой ngrok-домен. В Console и Network не должно быть ошибок
+   CORS; успешный `OPTIONS` должен вернуть
+   `Access-Control-Allow-Origin: https://<project>.pages.dev`.
+
+Не делайте screenshots Network, полей ключа или настроек окружения: они могут
+содержать Telegram `initData`, token или другие credentials. При ошибке
+запишите только HTTP status, pathname без query и безопасный текст интерфейса.
+
 ## 6. Запустить сервис
 
 ```bash
@@ -552,7 +583,11 @@ sudo systemctl enable --now docker
 ## 13. Автоматический и ручной деплой
 
 Push в `main` сначала выполняет тесты на GitHub-hosted runner. Только после их
-успеха deploy-job поступает на `infoservice-home`.
+успеха deploy-job поступает на `infoservice-home`. Test-job проверяет Python,
+frontend unit tests, typecheck, production build и реальный cross-origin
+Chromium E2E с PostgreSQL до deploy. Он не вызывает Wrangler, Cloudflare API или
+Pages deploy CLI и не требует Cloudflare-секретов: production Pages продолжает
+публиковаться существующей Git integration из раздела 5.2.
 
 Для ручного запуска откройте **Actions → tests → Run workflow**, выберите
 ветку `main` и нажмите **Run workflow**. Событие `workflow_dispatch` выполняет

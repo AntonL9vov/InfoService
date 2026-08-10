@@ -64,3 +64,5 @@ todo.txt
 .pytest_cache
 .worktrees/
 .superpowers/sdd/
+frontend/test-results/
+frontend/playwright-report/
