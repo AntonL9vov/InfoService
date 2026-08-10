@@ -45,6 +45,17 @@ services:
       start_period: 45s
     restart: unless-stopped
 
+  ngrok:
+    image: ngrok/ngrok:3.39.10-alpine
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:?NGROK_AUTHTOKEN is required}
+      NGROK_DOMAIN: ${NGROK_DOMAIN:?NGROK_DOMAIN is required}
+    command: ["http", "--url=https://${NGROK_DOMAIN}", "web:8000"]
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
   bot:
     build:
       context: .

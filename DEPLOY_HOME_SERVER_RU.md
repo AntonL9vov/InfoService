@@ -1,6 +1,9 @@
 # InfoService на Linux-машине
 
-Это руководство разворачивает InfoService на Linux-машине. На ней будут работать PostgreSQL, Telegram-бот, scheduler и worker в Docker Compose.
+Это руководство разворачивает InfoService на Linux-машине. На ней будут
+работать PostgreSQL, Telegram-бот, scheduler, worker, HTTP API (`web`) и
+исходящий ngrok-туннель в Docker Compose. React-фронтенд публикуется отдельно в
+Cloudflare Pages.
 
 Для Telegram-бота не нужен публичный IP-адрес: он использует исходящее long-polling соединение с Telegram. Не открывайте наружу PostgreSQL или Docker API.
 
@@ -120,6 +123,115 @@ ENABLE_OPENBB=false
 Для CI/CD итоговый файл переносится в
 `/etc/infoservice/infoservice.env`; checkout runner не содержит `.env`.
 
+### 5.1. Получить постоянный ngrok-домен для API
+
+1. Создайте аккаунт или войдите в [ngrok Dashboard](https://dashboard.ngrok.com/).
+2. В разделе **Domains** скопируйте назначенный аккаунту бесплатный development
+   domain. У нового аккаунта это обычно hostname вида
+   `assigned-name.ngrok-free.app`; используйте точное значение из Dashboard,
+   даже если там показан другой ngrok-суффикс. В `NGROK_DOMAIN` нужен только
+   hostname: без `https://`, пути и завершающего `/`.
+3. В разделе **Getting Started → Your Authtoken** скопируйте auth token. Не
+   запускайте команду с token в общей shell history и не вставляйте его в issue,
+   GitHub Actions, Telegram или другой чат.
+
+ngrok здесь используется только как исходящий HTTPS-туннель к внутреннему
+`web:8000`. Compose не публикует inspector/host ports и не передаёт в туннель
+PostgreSQL. Официальный образ ngrok закреплён на конкретной версии, поэтому
+обновляйте её отдельным проверенным изменением репозитория.
+
+### 5.2. Опубликовать приватный репозиторий в Cloudflare Pages
+
+После получения ngrok-домена откройте Cloudflare Dashboard и выполните:
+
+1. **Workers & Pages → Create → Pages → Connect to Git**.
+2. Выберите GitHub, нажмите **Install & Authorize** и разрешите приложению
+   Cloudflare Workers and Pages доступ к приватному репозиторию
+   `InfoService-private`. По возможности выберите **Only select repositories** и
+   разрешите только этот репозиторий.
+3. Выберите репозиторий и задайте настройки production build:
+
+   - **Production branch:** `main`;
+   - **Root directory:** `frontend`;
+   - **Build command:** `npm run build`;
+   - **Build output directory:** `dist`.
+
+4. В production build variables добавьте обычную публичную переменную (не
+   secret):
+
+   ```dotenv
+   VITE_API_BASE_URL=https://replace.ngrok.dev
+   ```
+
+   Замените hostname на назначенный ngrok-домен. Завершающий `/` не добавляйте.
+   Значения `VITE_*` попадают в браузерный bundle, поэтому token или другой
+   секрет здесь хранить нельзя.
+5. Нажмите **Save and Deploy**. После успешной сборки скопируйте основной адрес
+   вида `https://<project>.pages.dev`. Имя Pages-проекта определяет этот
+   поддомен; используйте production URL, а не адрес preview deployment.
+
+### 5.3. Связать сервер, Pages и Telegram
+
+Production-секреты остаются только на сервере. Откройте защищённый файл:
+
+```bash
+sudoedit /etc/infoservice/infoservice.env
+```
+
+Добавьте четыре строки, заменив только placeholder-значения:
+
+```dotenv
+NGROK_AUTHTOKEN=replace-with-ngrok-token
+NGROK_DOMAIN=replace.ngrok.dev
+MINI_APP_URL=https://replace.pages.dev
+MINI_APP_ORIGIN=https://replace.pages.dev
+```
+
+`MINI_APP_URL` и `MINI_APP_ORIGIN` должны быть одним и тем же **точным origin**
+полученного production Pages URL: схема `https`, hostname, без пути, query,
+fragment и завершающего `/`. Файл должен принадлежать `infoservice-deploy` и
+иметь режим `0600`, как в разделе 11. Не копируйте настоящий
+`NGROK_AUTHTOKEN` в `.env.example`, рабочий checkout, GitHub или чат.
+
+Push в `main` запустит deployment из раздела 13. После него настройте меню в
+[@BotFather](https://t.me/BotFather): выполните `/setmenubutton`, выберите бота,
+задайте текст кнопки и укажите тот же `https://<project>.pages.dev`. Кнопка,
+которую сам бот показывает после `/start`, получает этот же Pages URL из
+`MINI_APP_URL`. **Ни BotFather, ни кнопка бота никогда не должны использовать
+ngrok URL:** ngrok предназначен только для API, а не для HTML Mini App.
+
+Благодаря этому первый переход пользователя идёт на Cloudflare Pages и не
+показывает промежуточную browser-warning страницу бесплатного ngrok. Браузерный
+API-клиент обращается к ngrok программно и добавляет документированный header
+`ngrok-skip-browser-warning: 1` к каждому запросу.
+
+Проверьте tunnel и CORS с машины, имеющей доступ в интернет. Здесь используются
+только публичные URL, не token:
+
+```bash
+NGROK_DOMAIN=replace.ngrok.dev
+PAGES_ORIGIN=https://replace.pages.dev
+
+# Должны быть HTTP 200 и {"status":"ok","role":"web"}.
+curl --fail-with-body \
+  --header 'ngrok-skip-browser-warning: 1' \
+  "https://${NGROK_DOMAIN}/healthz"
+
+# Должен быть успешный preflight для точного Pages origin.
+curl --include --request OPTIONS \
+  --header "Origin: ${PAGES_ORIGIN}" \
+  --header 'Access-Control-Request-Method: GET' \
+  --header 'Access-Control-Request-Headers: authorization,ngrok-skip-browser-warning' \
+  "https://${NGROK_DOMAIN}/api/v1/bootstrap"
+```
+
+Во втором ответе проверьте `Access-Control-Allow-Origin` с точным значением
+`$PAGES_ORIGIN`, разрешённый метод `GET` и запрошенные headers. Origin с
+завершающим `/`, другой Pages preview-домен или wildcard `*` не соответствуют
+production CORS-контракту. Затем откройте Mini App из Telegram и убедитесь в
+DevTools, что HTML загружен с Pages, а `/api/v1/*` — только через заданный ngrok
+API domain.
+
 ## 6. Запустить сервис
 
 ```bash
@@ -128,12 +240,15 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Первый запуск собирает образ, запускает PostgreSQL и миграции, затем стартуют `bot`, `scheduler` и `worker`.
+Первый запуск собирает образ, запускает PostgreSQL и миграции, затем стартуют
+`web`, исходящий `ngrok`, `bot`, `scheduler` и `worker`.
 
 Смотрите логи:
 
 ```bash
 docker compose logs -f bot
+docker compose logs -f web
+docker compose logs -f ngrok
 docker compose logs -f worker
 docker compose logs -f scheduler
 ```
@@ -372,7 +487,7 @@ sudo -iu infoservice-deploy bash -lc '
   docker compose --project-name infoservice \
     --env-file /etc/infoservice/infoservice.env \
     --file /opt/infoservice/docker-compose.yml \
-    logs --tail=200 migrate bot scheduler worker
+    logs --tail=200 migrate web ngrok bot scheduler worker
 '
 
 # Restart only the worker

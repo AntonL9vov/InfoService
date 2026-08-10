@@ -59,6 +59,53 @@ def test_operator_environment_template_contains_only_safe_placeholders():
     assert "sk-" not in template
 
 
+def test_ngrok_publishes_only_web_and_uses_protected_env():
+    compose = (ROOT / "docker-compose.yml").read_text()
+
+    assert "  ngrok:" in compose
+    ngrok_service = compose.split("  ngrok:", 1)[1].split("\n\n  ", 1)[0]
+    image_match = re.search(r"image: (ngrok/ngrok:\S+)", ngrok_service)
+    assert image_match is not None
+    image = image_match.group(1)
+    assert "@sha256:" in image or re.fullmatch(
+        r"ngrok/ngrok:\d+\.\d+\.\d+-(?:alpine|debian)(?:-[0-9a-f]+)?",
+        image,
+    )
+    assert "NGROK_AUTHTOKEN" in ngrok_service
+    assert "NGROK_DOMAIN" in ngrok_service
+    assert "web:8000" in ngrok_service
+    assert "service_healthy" in ngrok_service
+    assert "ports:" not in ngrok_service
+    assert "postgres:5432" not in ngrok_service
+
+
+def test_env_template_documents_mini_app_contract():
+    template = (ROOT / ".env.example").read_text()
+
+    assert "MINI_APP_URL=https://replace.pages.dev" in template
+    assert "MINI_APP_ORIGIN=https://replace.pages.dev" in template
+    assert "NGROK_AUTHTOKEN=replace-with-ngrok-token" in template
+    assert "NGROK_DOMAIN=replace.ngrok.dev" in template
+
+
+def test_deploy_failure_diagnostics_cover_public_services_without_leaking_config():
+    script = (ROOT / "scripts" / "deploy.sh").read_text()
+    finish = script.split("finish() {", 1)[1].split("trap finish EXIT", 1)[0]
+
+    assert "compose ps" in finish
+    assert "compose logs --no-color --tail 200 migrate web ngrok bot scheduler worker" in finish
+    assert "compose config" not in finish
+
+
+def test_deploy_preserves_backup_before_rollout_and_fourteen_file_retention():
+    script = (ROOT / "scripts" / "deploy.sh").read_text()
+
+    backup = script.index("pg_dump")
+    retention = script.index('"${backups[@]:14}"')
+    rollout = script.index("compose up -d --build --remove-orphans")
+    assert backup < retention < rollout
+
+
 def test_ci_workflow_gates_private_self_hosted_deploy_to_main():
     workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text()
 

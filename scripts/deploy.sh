@@ -29,7 +29,7 @@ finish() {
   if ((status != 0)); then
     printf 'Deployment failed with exit code %d\n' "$status" >&2
     compose ps || true
-    compose logs --no-color --tail 200 migrate bot scheduler worker || true
+    compose logs --no-color --tail 200 migrate web ngrok bot scheduler worker || true
   fi
   if [[ -n "$backup_path" ]]; then
     printf 'Database backup: %s\n' "$backup_path"
