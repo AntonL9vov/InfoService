@@ -70,15 +70,12 @@ describe("api client", () => {
     expect(client).toBeDefined();
     await client!.request("/api/v1/bootstrap");
 
-    expect(mockFetch).toHaveBeenCalledWith(
-      "https://api.example.ngrok.dev/api/v1/bootstrap",
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          Authorization: "tma signed-init-data",
-          "ngrok-skip-browser-warning": "1",
-        }),
-      }),
+    const [url, request] = mockFetch.mock.calls[0] ?? [];
+    expect(url).toBe("https://api.example.ngrok.dev/api/v1/bootstrap");
+    expect((request?.headers as Headers).get("authorization")).toBe(
+      "tma signed-init-data",
     );
+    expect((request?.headers as Headers).get("ngrok-skip-browser-warning")).toBe("1");
     expect(consoleError).not.toHaveBeenCalled();
   });
 
@@ -167,11 +164,74 @@ describe("api client", () => {
 
     expect(client).toBeDefined();
     await client!.request("/api/v1/reports", { method: "POST", body: "{}" });
-    expect(mockFetch).toHaveBeenCalledWith(
-      "https://api.example.ngrok.dev/api/v1/reports",
-      expect.objectContaining({
-        headers: expect.objectContaining({ "Content-Type": "application/json" }),
-      }),
+    const [url, request] = mockFetch.mock.calls[0] ?? [];
+    expect(url).toBe("https://api.example.ngrok.dev/api/v1/reports");
+    expect((request?.headers as Headers).get("content-type")).toBe(
+      "application/json",
     );
+  });
+
+  it("overrides caller-controlled security headers without combining their values", async () => {
+    mockFetch.mockResolvedValue(jsonResponse({ id: 1 }));
+    const client = (await apiModule()).api;
+
+    expect(client).toBeDefined();
+    await client!.request("/api/v1/reports", {
+      method: "POST",
+      body: "{}",
+      headers: {
+        authorization: "tma caller-value",
+        "content-type": "text/plain",
+        "ngrok-skip-browser-warning": "0",
+        "x-request-id": "request-42",
+      },
+    });
+
+    const sentHeaders = mockFetch.mock.calls[0]?.[1]?.headers;
+    expect(sentHeaders).toBeInstanceOf(Headers);
+    expect((sentHeaders as Headers).get("authorization")).toBe(
+      "tma signed-init-data",
+    );
+    expect((sentHeaders as Headers).get("content-type")).toBe(
+      "application/json",
+    );
+    expect((sentHeaders as Headers).get("ngrok-skip-browser-warning")).toBe("1");
+    expect((sentHeaders as Headers).get("x-request-id")).toBe("request-42");
+  });
+
+  it("returns a safe error when caller headers cannot be normalized", async () => {
+    const client = (await apiModule()).api;
+    const secret = "signed-init-data\u0000invalid-header";
+
+    expect(client).toBeDefined();
+    const error = await client!
+      .request("/api/v1/bootstrap", { headers: { "x-debug": secret } })
+      .catch((reason: unknown) => reason);
+
+    expect(error).toMatchObject({ status: 0, code: "invalid_request_headers" });
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain(secret);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("returns a safe error when reading an API response fails", async () => {
+    const secret = "response-body-secret";
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 503,
+      text: vi.fn().mockRejectedValue(new Error(secret)),
+    } as unknown as Response);
+    const client = (await apiModule()).api;
+
+    expect(client).toBeDefined();
+    const error = await client!.request("/api/v1/bootstrap").catch((reason: unknown) => reason);
+
+    expect(error).toMatchObject({
+      status: 503,
+      code: "invalid_response",
+      message: "Не удалось выполнить запрос.",
+    });
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain(secret);
   });
 });

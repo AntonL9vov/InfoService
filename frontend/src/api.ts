@@ -67,7 +67,12 @@ function apiBaseUrl(): string {
 }
 
 async function responsePayload(response: Response): Promise<unknown> {
-  const body = await response.text();
+  let body: string;
+  try {
+    body = await response.text();
+  } catch {
+    throw new ApiError(response.status, "invalid_response", GENERIC_API_ERROR_MESSAGE);
+  }
   if (!body) {
     return undefined;
   }
@@ -108,11 +113,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(401, "missing_telegram_auth", REOPEN_MINI_APP_MESSAGE);
   }
 
-  const headers = Object.fromEntries(new Headers(init.headers).entries());
-  headers.Authorization = `tma ${initData}`;
-  headers["ngrok-skip-browser-warning"] = "1";
-  if (init.body !== undefined && init.body !== null) {
-    headers["Content-Type"] = "application/json";
+  let headers: Headers;
+  try {
+    headers = new Headers(init.headers);
+    headers.set("Authorization", `tma ${initData}`);
+    headers.set("ngrok-skip-browser-warning", "1");
+    if (init.body !== undefined && init.body !== null) {
+      headers.set("Content-Type", "application/json");
+    }
+  } catch {
+    throw new ApiError(0, "invalid_request_headers", GENERIC_API_ERROR_MESSAGE);
   }
 
   const url = `${apiBaseUrl()}${path}`;
