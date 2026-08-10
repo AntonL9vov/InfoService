@@ -1,0 +1,9 @@
+:root {
+  color: var(--tg-theme-text-color, #111827);
+  background: var(--tg-theme-bg-color, #ffffff);
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+}
