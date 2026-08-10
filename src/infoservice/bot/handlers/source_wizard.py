@@ -44,6 +44,7 @@ from src.infoservice.bot.states import SourceForm
 from src.infoservice.bot.ui import replace_or_answer
 from src.infoservice.db.repositories.reports import CreateSource, ReportRepository
 from src.infoservice.errors import LimitExceeded, NotFound
+from src.infoservice.sources import source_display_name
 
 router = Router(name="source_wizard")
 
@@ -584,16 +585,8 @@ async def save_source(
     draft = await load_draft(state)
     try:
         config = validated_config(draft, settings)
-        display_name = str(
-            config.get("name")
-            or config.get("channel")
-            or config.get("username")
-            or (
-                f"{config.get('owner')}/{config.get('repo')}"
-                if config.get("owner") and config.get("repo")
-                else "Hacker News"
-            )
-        )
+        config["enabled"] = draft.enabled
+        display_name = source_display_name(draft.source_type, config)
         repository = ReportRepository(session)
         if draft.mode == "edit":
             source_id = _uuid(draft.source_id)
@@ -604,6 +597,7 @@ async def save_source(
                 user.id,
                 config=config,
                 display_name=display_name,
+                enabled=draft.enabled,
             )
             text = "Источник обновлён."
         else:
@@ -617,6 +611,7 @@ async def save_source(
                     source_type=draft.source_type,
                     display_name=display_name,
                     config=config,
+                    enabled=draft.enabled,
                 ),
             )
             text = "Источник добавлен."

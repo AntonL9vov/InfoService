@@ -84,3 +84,35 @@ class SourceCatalog:
             return capability.model_factory(parsed)
         except (ValidationError, ValueError) as exc:
             raise SourceValidationError("Некорректная конфигурация источника") from exc
+
+
+def source_display_name(source_type: str, config: dict) -> str:
+    """Derive the concise source label shared by every settings surface."""
+    if source_type in {"rss", "openbb"}:
+        name = config.get("name")
+    elif source_type == "telegram":
+        name = config.get("channel")
+    elif source_type == "github":
+        name = (
+            f"{config['owner']}/{config['repo']}"
+            if config.get("owner") and config.get("repo")
+            else config.get("username")
+        )
+    elif source_type == "hackernews":
+        name = "Hacker News"
+    elif source_type == "reddit":
+        name = (
+            f"r/{config['subreddit']}"
+            if config.get("subreddit")
+            else f"u/{config['username']}"
+        )
+    elif source_type in {"google_news", "gdelt"}:
+        name = config.get("query")
+    elif source_type == "ossinsight":
+        name = "OSS Insight"
+    elif source_type == "twitter":
+        users = config.get("users") or []
+        name = f"@{users[0]}" if users else "X (Twitter)"
+    else:
+        name = source_type
+    return str(name)[:255]

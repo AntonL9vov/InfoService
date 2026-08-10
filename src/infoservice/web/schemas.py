@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from src.infoservice.db.models import Report
+from src.infoservice.db.models import Report, Source
 from src.infoservice.db.repositories.reports import CreateReport, UNSET, UpdateReport
 
 from .source_forms import SourceFormDefinition
@@ -146,4 +146,32 @@ class ReportResponse(BaseModel):
             schedule_value=report.schedule_value,
             timezone=report.timezone,
             next_run_at=report.next_run_at,
+        )
+
+
+class SourceWriteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_type: str = Field(min_length=1, max_length=64)
+    enabled: bool = True
+    config: dict[str, Any]
+
+
+class SourceResponse(BaseModel):
+    id: UUID
+    report_id: UUID
+    source_type: str
+    display_name: str
+    enabled: bool
+    config: dict[str, Any]
+
+    @classmethod
+    def from_source(cls, source: Source) -> SourceResponse:
+        return cls(
+            id=source.id,
+            report_id=source.report_id,
+            source_type=source.source_type,
+            display_name=source.display_name,
+            enabled=source.enabled,
+            config=source.config,
         )

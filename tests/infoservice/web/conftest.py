@@ -59,15 +59,18 @@ def settings(database_url: str) -> Settings:
 @pytest_asyncio.fixture
 async def session(database_url: str) -> AsyncIterator[AsyncSession]:
     session_factory = create_session_factory(database_url)
-    async with session_factory() as database_session:
-        await database_session.execute(text("TRUNCATE TABLE users CASCADE"))
-        await database_session.commit()
-        try:
-            yield database_session
-        finally:
-            await database_session.rollback()
+    try:
+        async with session_factory() as database_session:
             await database_session.execute(text("TRUNCATE TABLE users CASCADE"))
             await database_session.commit()
+            try:
+                yield database_session
+            finally:
+                await database_session.rollback()
+                await database_session.execute(text("TRUNCATE TABLE users CASCADE"))
+                await database_session.commit()
+    finally:
+        await session_factory.kw["bind"].dispose()
 
 
 @pytest_asyncio.fixture
@@ -116,8 +119,11 @@ async def _client(settings: Settings, telegram_user_id: int | None) -> AsyncIter
     if telegram_user_id is not None:
         headers["Authorization"] = f"tma {signed_init_data(telegram_user_id)}"
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers) as client:
-        yield client
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers) as client:
+            yield client
+    finally:
+        await app.state.session_factory.kw["bind"].dispose()
 
 
 @pytest_asyncio.fixture

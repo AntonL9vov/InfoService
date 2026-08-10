@@ -216,6 +216,7 @@ async def toggle_source(callback: CallbackQuery, session, user, settings) -> Non
             source_id,
             user.id,
             enabled=action == "enable",
+            config={**source.config, "enabled": action == "enable"},
         )
     except NotFound:
         await callback.answer(SOURCE_NOT_FOUND, show_alert=True)
