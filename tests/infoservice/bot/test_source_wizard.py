@@ -657,7 +657,7 @@ async def test_inline_cancel_clears_every_source_wizard_state(active_state):
     await source_wizard.store_draft(state, draft, active_state)
     callback = FakeCallback("cancel")
 
-    await cancel_callback(callback, state)
+    await cancel_callback(callback, state, SimpleNamespace(mini_app_url=None))
 
     assert state.cleared is True
     assert "отменено" in callback.message.answers[-1][0].lower()

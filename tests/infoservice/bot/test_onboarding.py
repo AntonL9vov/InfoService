@@ -6,7 +6,7 @@ from aiogram.types import Message
 
 from src.infoservice.bot.app import create_dispatcher
 from src.infoservice.bot.handlers.start import start, timezone_text
-from src.infoservice.bot.keyboards import MAIN_MENU_CALLBACKS
+from src.infoservice.bot.keyboards import MAIN_MENU_CALLBACKS, main_menu
 from src.infoservice.bot.messages_ru import GROUP_PRIVATE_REDIRECT, TIMEZONE_INVALID, TIMEZONE_REQUEST
 from src.infoservice.bot.middleware import PrivateUserMiddleware
 from src.infoservice.bot.states import Onboarding
@@ -15,6 +15,31 @@ from src.infoservice.settings import Settings
 
 def test_main_menu_exposes_the_required_callback_ids():
     assert MAIN_MENU_CALLBACKS == ("reports", "report:create", "llm", "settings", "help")
+
+
+def test_main_menu_adds_web_app_button_when_url_is_configured():
+    markup = main_menu("https://example.ngrok.dev")
+    button = next(
+        button
+        for row in markup.inline_keyboard
+        for button in row
+        if button.text == "⚙️ Открыть настройки"
+    )
+
+    assert str(button.web_app.url) == "https://example.ngrok.dev/"
+
+
+def test_main_menu_keeps_fallback_callbacks_without_url():
+    markup = main_menu(None)
+    callback_data = {
+        button.callback_data
+        for row in markup.inline_keyboard
+        for button in row
+        if button.callback_data
+    }
+
+    assert {"reports", "report:create", "llm", "settings", "help"} <= callback_data
+    assert all(button.web_app is None for row in markup.inline_keyboard for button in row)
 
 
 def test_onboarding_has_a_timezone_state():
@@ -163,7 +188,7 @@ async def test_valid_timezone_is_flushed_and_invalid_timezone_is_not_persisted()
     user = SimpleNamespace(timezone="UTC")
     message, state, session = Message(), State(), Session()
 
-    await timezone_text(message, state, session, user)
+    await timezone_text(message, state, session, user, SimpleNamespace(mini_app_url=None))
 
     assert user.timezone == "Europe/Moscow"
     assert session.flushed == 1
@@ -171,7 +196,7 @@ async def test_valid_timezone_is_flushed_and_invalid_timezone_is_not_persisted()
 
     message.text = "Not/A_Timezone"
     state.cleared = False
-    await timezone_text(message, state, session, user)
+    await timezone_text(message, state, session, user, SimpleNamespace(mini_app_url=None))
 
     assert user.timezone == "Europe/Moscow"
     assert session.flushed == 1

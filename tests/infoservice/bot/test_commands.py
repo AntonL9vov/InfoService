@@ -66,11 +66,31 @@ class FakeState:
 @pytest.mark.asyncio
 async def test_menu_clears_draft_and_shows_hybrid_keyboard():
     message, state = FakeMessage(), FakeState()
-    await menu_command(message, state)
+    await menu_command(message, state, SimpleNamespace(mini_app_url=None))
     assert state.cleared is True
     markup = message.answers[-1][1]["reply_markup"]
     labels = [button.text for row in markup.inline_keyboard for button in row]
     assert labels == ["📰 Мои отчёты", "➕ Новый отчёт", "🔑 DeepSeek", "⚙️ Настройки", "❓ Помощь"]
+
+
+@pytest.mark.asyncio
+async def test_menu_adds_mini_app_launcher_when_configured():
+    message, state = FakeMessage(), FakeState()
+
+    await menu_command(
+        message,
+        state,
+        SimpleNamespace(mini_app_url="https://example.ngrok.dev"),
+    )
+
+    markup = message.answers[-1][1]["reply_markup"]
+    button = next(
+        button
+        for row in markup.inline_keyboard
+        for button in row
+        if button.text == "⚙️ Открыть настройки"
+    )
+    assert str(button.web_app.url) == "https://example.ngrok.dev/"
 
 
 @pytest.mark.asyncio
@@ -87,7 +107,7 @@ async def test_help_lists_commands_and_stable_source_examples():
 @pytest.mark.asyncio
 async def test_cancel_clears_active_state_and_returns_to_menu():
     message, state = FakeMessage(), FakeState()
-    await cancel_action(message, state)
+    await cancel_action(message, state, SimpleNamespace(mini_app_url=None))
     assert state.cleared is True
     assert "отменено" in message.answers[-1][0].lower()
 

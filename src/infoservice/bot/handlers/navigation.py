@@ -15,22 +15,30 @@ from src.infoservice.bot.messages_ru import (
     TIMEZONE_REQUEST,
 )
 from src.infoservice.bot.ui import replace_or_answer
+from src.infoservice.settings import Settings
 
 
 router = Router(name="navigation")
 
 
 @router.message(Command("menu"))
-async def menu_command(message: Message, state: FSMContext) -> None:
+async def menu_command(message: Message, state: FSMContext, settings: Settings) -> None:
     await state.clear()
-    await message.answer(MAIN_MENU, reply_markup=main_menu())
+    await message.answer(
+        MAIN_MENU,
+        reply_markup=main_menu(str(settings.mini_app_url) if settings.mini_app_url else None),
+    )
 
 
 @router.callback_query(F.data == "menu")
-async def menu_callback(callback: CallbackQuery, state: FSMContext) -> None:
+async def menu_callback(callback: CallbackQuery, state: FSMContext, settings: Settings) -> None:
     await callback.answer()
     await state.clear()
-    await replace_or_answer(callback.message, MAIN_MENU, main_menu())
+    await replace_or_answer(
+        callback.message,
+        MAIN_MENU,
+        main_menu(str(settings.mini_app_url) if settings.mini_app_url else None),
+    )
 
 
 @router.message(Command("help"))
@@ -73,15 +81,22 @@ async def timezone_settings(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.message(Command("cancel"))
-async def cancel_action(message: Message, state: FSMContext) -> None:
+async def cancel_action(message: Message, state: FSMContext, settings: Settings) -> None:
     current = await state.get_state()
     await state.clear()
     text = ACTION_CANCELLED_MENU if current else NOTHING_TO_CANCEL
-    await message.answer(text, reply_markup=main_menu())
+    await message.answer(
+        text,
+        reply_markup=main_menu(str(settings.mini_app_url) if settings.mini_app_url else None),
+    )
 
 
 @router.callback_query(F.data == "cancel")
-async def cancel_callback(callback: CallbackQuery, state: FSMContext) -> None:
+async def cancel_callback(callback: CallbackQuery, state: FSMContext, settings: Settings) -> None:
     await callback.answer()
     await state.clear()
-    await replace_or_answer(callback.message, ACTION_CANCELLED_MENU, main_menu())
+    await replace_or_answer(
+        callback.message,
+        ACTION_CANCELLED_MENU,
+        main_menu(str(settings.mini_app_url) if settings.mini_app_url else None),
+    )

@@ -1,4 +1,5 @@
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from pydantic import AnyHttpUrl
 
 from src.infoservice.bot.source_forms import STABLE_SOURCE_TYPES
 
@@ -6,8 +7,8 @@ from src.infoservice.bot.source_forms import STABLE_SOURCE_TYPES
 MAIN_MENU_CALLBACKS = ("reports", "report:create", "llm", "settings", "help")
 
 
-def main_menu() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+def main_menu(mini_app_url: str | None) -> InlineKeyboardMarkup:
+    rows = [
         [
             InlineKeyboardButton(text="📰 Мои отчёты", callback_data="reports"),
             InlineKeyboardButton(text="➕ Новый отчёт", callback_data="report:create"),
@@ -17,7 +18,18 @@ def main_menu() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="⚙️ Настройки", callback_data="settings"),
         ],
         [InlineKeyboardButton(text="❓ Помощь", callback_data="help")],
-    ])
+    ]
+    if mini_app_url:
+        rows.insert(
+            2,
+            [
+                InlineKeyboardButton(
+                    text="⚙️ Открыть настройки",
+                    web_app=WebAppInfo(url=str(AnyHttpUrl(mini_app_url))),
+                )
+            ],
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def settings_menu() -> InlineKeyboardMarkup:
