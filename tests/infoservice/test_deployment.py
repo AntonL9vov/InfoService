@@ -14,6 +14,21 @@ def test_container_image_has_runtime_and_full_runtime_targets():
     assert "--extra openbb" in dockerfile
 
 
+def test_runtime_image_does_not_package_frontend():
+    dockerfile = (ROOT / "Dockerfile").read_text()
+
+    assert "FROM node:" not in dockerfile
+    assert "frontend/dist" not in dockerfile
+
+
+def test_compose_runs_internal_healthy_web_service():
+    compose = (ROOT / "docker-compose.yml").read_text()
+
+    assert "  web:" in compose
+    assert '["infoservice-web"]' in compose
+    assert "8000:8000" not in compose
+
+
 def test_production_compose_has_all_infoservice_processes_and_safe_dependencies():
     compose = (ROOT / "docker-compose.yml").read_text()
 
