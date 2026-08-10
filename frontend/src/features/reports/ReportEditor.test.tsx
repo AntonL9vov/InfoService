@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../../api";
+import type { SourceFormDefinition, SourceResponse } from "../../types";
 import { ReportEditor, type ReportResponse } from "./ReportEditor";
 
 const { mockRequest } = vi.hoisted(() => ({ mockRequest: vi.fn() }));
@@ -26,6 +27,26 @@ const reportFixture: ReportResponse = {
   schedule_value: "09:00",
   timezone: "Europe/Moscow",
   next_run_at: "2026-08-11T06:00:00Z",
+};
+
+const rssDefinition: SourceFormDefinition = {
+  type: "rss",
+  label: "RSS",
+  stability: "stable",
+  fields: [
+    { name: "name", label: "Название", input_type: "text", required: true, advanced: false, default: null, constraints: {}, options: [] },
+    { name: "url", label: "URL", input_type: "url", required: true, advanced: false, default: null, constraints: {}, options: [] },
+    { name: "enabled", label: "Источник включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
+  ],
+};
+
+const rssSource: SourceResponse = {
+  id: "source-1",
+  report_id: "report-1",
+  source_type: "rss",
+  display_name: "Python",
+  enabled: true,
+  config: { name: "Python", url: "https://example.com/feed", enabled: true },
 };
 
 function input(label: string): HTMLInputElement {
@@ -639,6 +660,58 @@ describe("ReportEditor", () => {
       "/api/v1/reports/report-1",
       expect.objectContaining({ method: "DELETE" }),
     ));
+  });
+
+  it("suspends a nested source save while report deletion confirmation is open", async () => {
+    let listener: (() => void) | undefined;
+    const mainButton = {
+      setText: vi.fn(),
+      show: vi.fn(),
+      hide: vi.fn(),
+      enable: vi.fn(),
+      disable: vi.fn(),
+      onClick: vi.fn((next: () => void) => { listener = next; }),
+      offClick: vi.fn((current: () => void) => {
+        if (listener === current) listener = undefined;
+      }),
+    };
+    window.Telegram = {
+      WebApp: {
+        initData: "signed",
+        MainButton: mainButton,
+        ready: vi.fn(),
+        expand: vi.fn(),
+      },
+    };
+    mockRequest
+      .mockResolvedValueOnce([rssSource])
+      .mockResolvedValueOnce({
+        ...rssSource,
+        display_name: "Changed",
+        config: { ...rssSource.config, name: "Changed" },
+      });
+    render(
+      <ReportEditor
+        report={reportFixture}
+        sourceForms={[rssDefinition]}
+        onSaved={vi.fn()}
+        onDeleted={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Изменить Python" }));
+    const sourceName = screen.getAllByLabelText("Название").at(-1)!;
+    fireEvent.change(sourceName, { target: { value: "Changed" } });
+    const staleSourceSave = listener;
+
+    fireEvent.click(screen.getByRole("button", { name: "Удалить отчёт" }));
+    expect(screen.getByRole("dialog").textContent).toContain("Удалить отчёт?");
+    staleSourceSave?.();
+
+    await Promise.resolve();
+    expect(mockRequest.mock.calls.filter(([, init]) => {
+      const method = (init as RequestInit | undefined)?.method;
+      return method === "PATCH" || method === "POST";
+    })).toHaveLength(0);
   });
 
   it("enables Telegram closing confirmation only for a dirty report", async () => {

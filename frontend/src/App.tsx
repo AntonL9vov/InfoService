@@ -9,6 +9,7 @@ import {
   type CredentialChange,
   type DeepSeekCredentialStatus,
 } from "./features/credentials/CredentialEditor";
+import { projectCredentialStatus } from "./features/credentials/credentialStatus";
 import {
   ReportEditor,
   type ReportResponse,
@@ -36,6 +37,8 @@ type BootstrapResponse = {
   schedule_kinds: ScheduleKind[];
   deepseek: DeepSeekCredentialStatus;
 };
+
+type BootstrapWireResponse = Omit<BootstrapResponse, "deepseek"> & { deepseek: unknown };
 
 type Navigation =
   | { screen: "dashboard" }
@@ -78,8 +81,14 @@ export function App() {
     setBootstrapLoading(true);
     setBootstrapError(null);
     try {
-      const response = await api.request<BootstrapResponse>("/api/v1/bootstrap");
-      setBootstrap(response);
+      const response = await api.request<BootstrapWireResponse>("/api/v1/bootstrap");
+      setBootstrap({
+        user: response.user,
+        reports: response.reports,
+        source_forms: response.source_forms,
+        schedule_kinds: response.schedule_kinds,
+        deepseek: projectCredentialStatus(response.deepseek),
+      });
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) setAuthExpired(true);
       setBootstrapError(messageFor(error));
@@ -300,6 +309,7 @@ export function App() {
           }}
           onDirtyChange={handleCredentialDirtyChange}
           onUnauthorized={() => setAuthExpired(true)}
+          suspended={confirmCredentialExit}
         />
         {confirmCredentialExit ? (
           <ConfirmSheet

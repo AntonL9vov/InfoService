@@ -709,7 +709,14 @@ export function ReportEditor({
         />
       ) : null}
       </form>
-      {serverReport && sourceForms.length > 0 ? <SourceList key={serverReport.id} reportId={serverReport.id} definitions={sourceForms} /> : null}
+      {serverReport && sourceForms.length > 0 ? (
+        <SourceList
+          key={serverReport.id}
+          reportId={serverReport.id}
+          definitions={sourceForms}
+          suspended={confirmDelete || deleting}
+        />
+      ) : null}
     </>
   );
 }

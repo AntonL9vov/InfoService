@@ -70,3 +70,69 @@ The final duplicate-DELETE regression is included in these totals; the focused c
 ## Concerns
 
 No known blockers. Browser E2E and live Telegram-client validation were intentionally out of scope; behavior is covered by Vitest/RTL fakes and the production build.
+
+---
+
+## Controller fix round 1/5
+
+### Findings addressed
+
+- Replaced permissive mask handling with the exact accepted UI grammar: `…`, or an ASCII key prefix/suffix mask with exactly three safe characters, one Unicode ellipsis, and four safe characters. Boundary and adversarial plaintext-shaped masks are rejected before rendering or retention.
+- Added a single runtime credential-status projector. Bootstrap projects `deepseek` into a new exact four-key object before `setBootstrap`; `CredentialEditor` projects again before initializing or synchronizing local state. Bootstrap-only extras such as `ciphertext`, `model`, and `base_url` are dropped, while unsafe status values become the empty safe status. PUT and reconciliation GET still require the exact response shape.
+- Removed all credential use of `ApiError.message` and `ApiError.fields`. PUT, DELETE, and reconciliation GET failures now map only trusted local status/code values to fixed Russian copy, preserving the password draft without echoing it.
+- Parent exit confirmation now suspends credential native controls and ref-guards stale Telegram MainButton callbacks, so the callback cannot issue PUT or open a second confirmation sheet behind the parent sheet.
+- Report deletion confirmation now propagates suspension through `ReportEditor` to `SourceList` and `SourceEditor`. Ref-backed SourceEditor save/reconciliation guards and disabled native list/editor controls prevent stale MainButton or native mutations while the report delete sheet owns the interaction.
+
+### RED evidence
+
+Ran before the production changes:
+
+```text
+npm test -- CredentialEditor.test.tsx App.test.tsx ReportEditor.test.tsx
+
+Test Files  3 failed (3)
+Tests       10 failed
+```
+
+The expected failures covered five unsafe/adversarial mask cases, mutation of the unprojected bootstrap response changing retained credential state, credential PUT error message/field secret echo, DELETE/reconciliation GET error secret echo, a stale credential MainButton callback issuing PUT behind the parent exit sheet, and a stale nested SourceEditor MainButton callback saving behind report deletion confirmation.
+
+### Focused GREEN evidence
+
+```text
+npm test -- CredentialEditor.test.tsx App.test.tsx ReportEditor.test.tsx && npm run typecheck
+
+Test Files  3 passed (3)
+Tests       79 passed (79)
+typecheck   exit 0
+```
+
+### Final GREEN evidence
+
+Fresh run after the final self-review change:
+
+```text
+npm test && npm run typecheck && npm run build
+
+Test Files  8 passed (8)
+Tests       126 passed (126)
+typecheck   exit 0
+vite build  exit 0
+28 modules transformed
+dist/index.html                   0.46 kB (gzip 0.29 kB)
+dist/assets/index-sZVCqUj4.css   14.40 kB (gzip 3.52 kB)
+dist/assets/index-C00uXnZY.js   247.02 kB (gzip 74.84 kB)
+```
+
+`git diff --check`: clean.
+
+### Fix-round self-review
+
+- Credential production code does not read, retain, render, or log API error messages or error fields.
+- Bootstrap and editor status objects contain only `present`, `key_mask`, `validation_status`, and `last_validated_at`; response objects are cloned rather than retained by reference.
+- PUT remains exactly `{ "key": <complete new password> }`; DELETE remains bodyless; mutation locks and generation/mounted stale guards remain intact.
+- Suspension is checked through current refs inside stale Telegram callbacks, not only through render-time button state.
+- No backend, bot, deployment, or E2E files were changed.
+
+### Fix-round concerns
+
+No known blockers. Live Telegram-client validation remains outside this task's requested frontend test scope.

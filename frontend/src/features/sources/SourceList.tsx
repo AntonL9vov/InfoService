@@ -9,6 +9,7 @@ type SourceListProps = {
   reportId: string;
   definitions?: readonly SourceFormDefinition[];
   initialSources?: SourceResponse[];
+  suspended?: boolean;
 };
 
 type EditorState = { kind: "create" } | { kind: "edit"; sourceId: string };
@@ -29,7 +30,7 @@ function payloadForToggle(source: SourceResponse): SourceWriteRequest {
   };
 }
 
-export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialSources }: SourceListProps) {
+export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialSources, suspended = false }: SourceListProps) {
   const [sources, setSources] = useState<SourceResponse[]>(initialSources ?? []);
   const [loading, setLoading] = useState(initialSources === undefined);
   const [listReady, setListReady] = useState(initialSources !== undefined);
@@ -124,6 +125,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
   }, [reportId]);
 
   const toggle = useCallback(async (source: SourceResponse) => {
+    if (suspended) return;
     const key = `toggle:${source.id}`;
     if (mutationLocks.current.has(key) || mutationLocks.current.has(`delete:${source.id}`)) return;
     mutationLocks.current.add(key);
@@ -150,11 +152,11 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
       mutationLocks.current.delete(key);
       if (mounted.current) markBusy(source.id, false);
     }
-  }, [reconcileList]);
+  }, [reconcileList, suspended]);
 
   const remove = useCallback(async () => {
     const source = confirmDelete;
-    if (!source) return;
+    if (!source || suspended) return;
     const key = `delete:${source.id}`;
     if (deleting || mutationLocks.current.has(key) || mutationLocks.current.has(`toggle:${source.id}`)) return;
     mutationLocks.current.add(key);
@@ -180,10 +182,10 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
       mutationLocks.current.delete(key);
       if (mounted.current) setDeleting(false);
     }
-  }, [confirmDelete, deleting, reconcileList]);
+  }, [confirmDelete, deleting, reconcileList, suspended]);
 
   const openCreate = () => {
-    if (!listReady || loading || loadError || deleting) return;
+    if (!listReady || loading || loadError || deleting || suspended) return;
     editorEpoch.current += 1;
     setCreateType(definitions[0]?.type ?? "");
     setEditor({ kind: "create" });
@@ -193,6 +195,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
   };
 
   const openEdit = (sourceId: string) => {
+    if (suspended) return;
     editorEpoch.current += 1;
     setEditor({ kind: "edit", sourceId });
     setEditorDirty(false);
@@ -201,6 +204,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
   };
 
   const closeEditor = () => {
+    if (suspended) return;
     if (editorDirty) {
       setConfirmCancel(true);
       return;
@@ -225,7 +229,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
         {definitions.length > 0 && !editor ? (
           <button
             className="button button--primary"
-            disabled={!listReady || loading || Boolean(loadError) || deleting}
+            disabled={!listReady || loading || Boolean(loadError) || deleting || suspended}
             type="button"
             onClick={openCreate}
           >
@@ -269,18 +273,18 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
                   <button
                     aria-label={`${source.enabled ? "Отключить" : "Включить"} ${source.display_name}`}
                     className="button button--secondary"
-                    disabled={busy}
+                    disabled={busy || suspended}
                     type="button"
                     onClick={() => void toggle(source)}
                   >
                     {busy ? "Обновляем…" : source.enabled ? "Отключить" : "Включить"}
                   </button>
                   {definition ? (
-                    <button aria-label={`Изменить ${source.display_name}`} className="button button--secondary" disabled={busy} type="button" onClick={() => openEdit(source.id)}>
+                    <button aria-label={`Изменить ${source.display_name}`} className="button button--secondary" disabled={busy || suspended} type="button" onClick={() => openEdit(source.id)}>
                       Изменить
                     </button>
                   ) : null}
-                  <button aria-label={`Удалить ${source.display_name}`} className="button button--text-danger" disabled={busy} type="button" onClick={() => setConfirmDelete(source)}>
+                  <button aria-label={`Удалить ${source.display_name}`} className="button button--text-danger" disabled={busy || suspended} type="button" onClick={() => setConfirmDelete(source)}>
                     Удалить
                   </button>
                 </div>
@@ -295,10 +299,10 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
           <label htmlFor="source-create-type">Тип источника</label>
           <select
             id="source-create-type"
-            disabled={editorDirty || editorBusy || deleting}
+            disabled={editorDirty || editorBusy || deleting || suspended}
             value={createType}
             onChange={(event) => {
-              if (editorDirty || editorBusy || deleting) return;
+              if (editorDirty || editorBusy || deleting || suspended) return;
               editorEpoch.current += 1;
               setCreateType(event.currentTarget.value);
               setEditorDirty(false);
@@ -319,7 +323,7 @@ export function SourceList({ reportId, definitions = EMPTY_DEFINITIONS, initialS
           onBusyChange={setEditorBusy}
           onDirtyChange={setEditorDirty}
           onCancel={closeEditor}
-          suspended={confirmCancel || deleting || Boolean(confirmDelete)}
+          suspended={suspended || confirmCancel || deleting || Boolean(confirmDelete)}
           onSaved={(saved) => {
             if (editorEpoch.current !== currentEditorEpoch) return;
             setSources((current) => {

@@ -181,6 +181,33 @@ describe("App dashboard and navigation", () => {
     expect(document.body.textContent).not.toContain("123456");
   });
 
+  it("projects bootstrap credential status before retaining application state", async () => {
+    const response = {
+      ...bootstrap,
+      deepseek: {
+        ...bootstrap.deepseek,
+        key_mask: "abc…defg",
+        ciphertext: "forbidden-ciphertext",
+        model: "forbidden-model",
+        base_url: "https://forbidden.example",
+      },
+    };
+    mockRequest.mockResolvedValueOnce(response);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Мои отчёты" });
+
+    Object.assign(response.deepseek, {
+      present: false,
+      key_mask: "sk-live-secret…abcd",
+      ciphertext: "changed-forbidden-ciphertext",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "API-ключи" }));
+
+    expect(screen.getByText("abc…defg")).not.toBeNull();
+    expect(document.body.textContent).not.toContain("sk-live-secret");
+    expect(document.body.textContent).not.toContain("forbidden");
+  });
+
   it("does not bootstrap again when returning from an editor", async () => {
     mockRequest.mockResolvedValueOnce(bootstrap).mockResolvedValueOnce(report);
     render(<App />);
@@ -327,6 +354,40 @@ describe("App dashboard and navigation", () => {
     expect(await screen.findByRole("heading", { name: "Мои отчёты" })).not.toBeNull();
     expect(input.value).toBe("");
     expect(document.body.textContent).not.toContain("temporary-secret");
+  });
+
+  it("suspends native and stale Telegram credential saves while exit confirmation is open", async () => {
+    let listener: (() => void) | undefined;
+    const mainButton = {
+      setText: vi.fn(),
+      show: vi.fn(),
+      hide: vi.fn(),
+      enable: vi.fn(),
+      disable: vi.fn(),
+      onClick: vi.fn((next: () => void) => { listener = next; }),
+      offClick: vi.fn((current: () => void) => {
+        if (listener === current) listener = undefined;
+      }),
+    };
+    window.Telegram!.WebApp.MainButton = mainButton;
+    mockRequest.mockResolvedValueOnce({
+      ...bootstrap,
+      deepseek: { present: false, key_mask: null, validation_status: null, last_validated_at: null },
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Мои отчёты" });
+    fireEvent.click(screen.getByRole("button", { name: "API-ключи" }));
+    fireEvent.change(screen.getByLabelText("Новый ключ"), { target: { value: "private-draft" } });
+    const staleSave = listener;
+
+    act(() => backButton.emitClick());
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "Выйти без сохранения?" })).not.toBeNull();
+    expect((screen.getByRole("button", { name: "Сохранить ключ" }) as HTMLButtonElement).disabled).toBe(true);
+    staleSave?.();
+
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(mockRequest).toHaveBeenCalledTimes(1);
   });
 
   it("adopts credential report-enable and report-disable implications", async () => {

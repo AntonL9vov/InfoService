@@ -226,12 +226,14 @@ export function SourceEditor({
   const [notice, setNotice] = useState<Notice | null>(null);
   const [createUncertain, setCreateUncertain] = useState(false);
   const mutationLock = useRef(false);
+  const suspendedRef = useRef(suspended);
   const reconciliationLock = useRef(false);
   const uncertainPayload = useRef<SourceWriteRequest | null>(null);
   const generation = useRef(0);
   const mounted = useRef(true);
   const incomingFingerprint = JSON.stringify([definition, source, reportId]);
   const previousFingerprint = useRef(incomingFingerprint);
+  suspendedRef.current = suspended;
 
   useEffect(() => {
     mounted.current = true;
@@ -325,7 +327,7 @@ export function SourceEditor({
 
   const save = useCallback(async () => {
     setAttempted(true);
-    if (!valid || !dirty || saving || createUncertain || mutationLock.current) return;
+    if (!valid || !dirty || saving || createUncertain || mutationLock.current || suspendedRef.current) return;
     mutationLock.current = true;
     const requestGeneration = generation.current;
     const payload = {
@@ -380,7 +382,7 @@ export function SourceEditor({
 
   const retryReconciliation = useCallback(async () => {
     const payload = uncertainPayload.current;
-    if (!payload || mutationLock.current || reconciliationLock.current) return;
+    if (!payload || mutationLock.current || reconciliationLock.current || suspendedRef.current) return;
     reconciliationLock.current = true;
     try {
       const matched = await reconcile(payload, generation.current);
@@ -419,7 +421,7 @@ export function SourceEditor({
             field={field}
             value={draft[field.name] ?? (field.input_type === "toggle" ? false : "")}
             error={visibleErrors[field.name]}
-            disabled={saving || createUncertain}
+            disabled={saving || createUncertain || suspended}
             onChange={(value) => update(field.name, value)}
           />
         ))}
@@ -429,7 +431,7 @@ export function SourceEditor({
         <button
           aria-expanded={advancedOpen}
           className="button button--secondary source-editor__advanced"
-          disabled={saving || createUncertain}
+          disabled={saving || createUncertain || suspended}
           type="button"
           onClick={() => setAdvancedOpen((current) => !current)}
         >
@@ -451,16 +453,16 @@ export function SourceEditor({
       {notice ? (
         <div className={`notice notice--${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>
           <span>{notice.text}</span>
-          {notice.action === "save" ? <button type="button" disabled={saving} onClick={() => void save()}>Повторить</button> : null}
-          {notice.action === "reconcile-create" ? <button type="button" onClick={() => void retryReconciliation()}>Проверить ещё раз</button> : null}
+          {notice.action === "save" ? <button type="button" disabled={saving || suspended} onClick={() => void save()}>Повторить</button> : null}
+          {notice.action === "reconcile-create" ? <button disabled={suspended} type="button" onClick={() => void retryReconciliation()}>Проверить ещё раз</button> : null}
         </div>
       ) : null}
 
       <div className="editor-actions">
-        <button className="button button--primary" disabled={!valid || !dirty || saving || createUncertain} type="submit">
+        <button className="button button--primary" disabled={!valid || !dirty || saving || createUncertain || suspended} type="submit">
           {saving ? "Сохраняем…" : "Сохранить"}
         </button>
-        {onCancel ? <button className="button button--secondary" disabled={saving || createUncertain} type="button" onClick={onCancel}>Отмена</button> : null}
+        {onCancel ? <button className="button button--secondary" disabled={saving || createUncertain || suspended} type="button" onClick={onCancel}>Отмена</button> : null}
       </div>
     </form>
   );

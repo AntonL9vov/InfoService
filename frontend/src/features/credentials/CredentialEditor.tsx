@@ -3,13 +3,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../../api";
 import { ConfirmSheet } from "../../components/ConfirmSheet";
 import { telegram } from "../../telegram";
+import {
+  EMPTY_CREDENTIAL_STATUS,
+  exactCredentialStatus,
+  projectCredentialStatus,
+  safeCredentialMask,
+} from "./credentialStatus";
+import type { DeepSeekCredentialStatus } from "./credentialStatus";
 
-export type DeepSeekCredentialStatus = {
-  present: boolean;
-  key_mask: string | null;
-  validation_status: string | null;
-  last_validated_at: string | null;
-};
+export type { DeepSeekCredentialStatus } from "./credentialStatus";
 
 export type CredentialChange = "saved" | "deleted";
 
@@ -18,6 +20,7 @@ type CredentialEditorProps = {
   onChanged: (status: DeepSeekCredentialStatus, change: CredentialChange) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onUnauthorized?: () => void;
+  suspended?: boolean;
 };
 
 type Confirmation = "replace" | "delete" | null;
@@ -28,47 +31,26 @@ type Notice = {
   action?: "save" | "delete";
 };
 
-const EMPTY_STATUS: DeepSeekCredentialStatus = {
-  present: false,
-  key_mask: null,
-  validation_status: null,
-  last_validated_at: null,
-};
-
-const SAFE_STATUS_KEYS = new Set([
-  "present",
-  "key_mask",
-  "validation_status",
-  "last_validated_at",
-]);
-
-function isNullableString(value: unknown): value is string | null {
-  return value === null || typeof value === "string";
+function putErrorMessage(error: unknown): string {
+  if (!(error instanceof ApiError)) return "Не удалось сохранить ключ. Повторите попытку позже.";
+  if (error.status === 401) return "Откройте Mini App заново";
+  if (error.code === "invalid_credential" || error.code === "invalid_key") {
+    return "Ключ DeepSeek отклонён провайдером";
+  }
+  if (error.code === "credential_verification_unavailable" || error.status === 503) {
+    return "Не удалось проверить ключ. Повторите попытку позже";
+  }
+  if (error.status === 422) return "Ключ DeepSeek не принят. Проверьте формат и попробуйте снова.";
+  if (error.status === 0) return "Не удалось сохранить ключ. Проверьте соединение и повторите попытку.";
+  return "Не удалось сохранить ключ. Повторите попытку позже.";
 }
 
-function safeMask(value: string | null): string | null {
-  if (
-    value === null
-    || !value.includes("…")
-    || Array.from(value).length > 32
-    || /[\u0000-\u001f\u007f]/.test(value)
-  ) return null;
-  return value;
-}
-
-function isSafeStatus(value: unknown): value is DeepSeekCredentialStatus {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return Object.keys(record).every((key) => SAFE_STATUS_KEYS.has(key))
-    && typeof record.present === "boolean"
-    && isNullableString(record.key_mask)
-    && isNullableString(record.validation_status)
-    && isNullableString(record.last_validated_at)
-    && (record.present ? safeMask(record.key_mask) !== null : record.key_mask === null);
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof ApiError ? error.message : "Не удалось выполнить запрос.";
+function deleteErrorMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 401) return "Откройте Mini App заново";
+  if (error instanceof ApiError && error.status === 0) {
+    return "Не удалось подтвердить удаление ключа. Проверьте соединение и повторите попытку.";
+  }
+  return "Не удалось удалить ключ. Повторите попытку позже.";
 }
 
 function validationLabel(status: DeepSeekCredentialStatus): string {
@@ -83,20 +65,27 @@ export function CredentialEditor({
   onChanged,
   onDirtyChange,
   onUnauthorized,
+  suspended = false,
 }: CredentialEditorProps) {
-  const [safeStatus, setSafeStatus] = useState(status);
+  const [safeStatus, setSafeStatus] = useState(() => projectCredentialStatus(status));
   const [hasDraft, setHasDraft] = useState(false);
   const [busy, setBusy] = useState<Operation | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const mutationLock = useRef<Operation | null>(null);
+  const suspendedRef = useRef(suspended);
   const mounted = useRef(true);
   const generation = useRef(0);
+  suspendedRef.current = suspended;
 
   useEffect(() => {
-    setSafeStatus(status);
-  }, [status]);
+    setSafeStatus(projectCredentialStatus(status));
+  }, [status.present, status.key_mask, status.validation_status, status.last_validated_at]);
+
+  useEffect(() => {
+    if (suspended) setConfirmation(null);
+  }, [suspended]);
 
   const clearDraft = useCallback(() => {
     if (inputRef.current) inputRef.current.value = "";
@@ -119,7 +108,7 @@ export function CredentialEditor({
 
   const put = useCallback(async () => {
     const input = inputRef.current;
-    if (!input || !input.value || mutationLock.current) return;
+    if (!input || !input.value || mutationLock.current || suspendedRef.current) return;
     mutationLock.current = "put";
     const requestGeneration = generation.current;
     let body = JSON.stringify({ key: input.value });
@@ -133,19 +122,20 @@ export function CredentialEditor({
       });
       body = "";
       if (!mounted.current || generation.current !== requestGeneration) return;
-      if (!isSafeStatus(response)) {
+      const projected = exactCredentialStatus(response);
+      if (!projected) {
         setNotice({ kind: "error", text: "Сервис вернул некорректный статус ключа.", action: "save" });
         return;
       }
-      setSafeStatus(response);
+      setSafeStatus(projected);
       clearDraft();
       setNotice({ kind: "success", text: "Ключ DeepSeek сохранён. Отчёты включены." });
-      onChanged(response, "saved");
+      onChanged(projected, "saved");
     } catch (error) {
       body = "";
       if (!mounted.current || generation.current !== requestGeneration) return;
       if (error instanceof ApiError && error.status === 401) onUnauthorized?.();
-      setNotice({ kind: "error", text: errorMessage(error), action: "save" });
+      setNotice({ kind: "error", text: putErrorMessage(error), action: "save" });
     } finally {
       body = "";
       if (mutationLock.current === "put") mutationLock.current = null;
@@ -154,28 +144,28 @@ export function CredentialEditor({
   }, [clearDraft, onChanged, onUnauthorized]);
 
   const requestSave = useCallback(() => {
-    if (!inputRef.current?.value || mutationLock.current || busy || confirmation) return;
+    if (!inputRef.current?.value || mutationLock.current || busy || confirmation || suspendedRef.current) return;
     if (safeStatus.present) setConfirmation("replace");
     else void put();
   }, [busy, confirmation, put, safeStatus.present]);
 
   useEffect(() => telegram.bindMainButton({
     text: safeStatus.present ? "Заменить ключ" : "Сохранить ключ",
-    enabled: hasDraft && !busy && !confirmation,
+    enabled: hasDraft && !busy && !confirmation && !suspended,
     busy: busy === "put",
     onClick: requestSave,
-  }, 20), [busy, confirmation, hasDraft, requestSave, safeStatus.present]);
+  }, 20), [busy, confirmation, hasDraft, requestSave, safeStatus.present, suspended]);
 
   const adoptDeleted = useCallback(() => {
     setConfirmation(null);
-    setSafeStatus(EMPTY_STATUS);
+    setSafeStatus(EMPTY_CREDENTIAL_STATUS);
     clearDraft();
     setNotice({ kind: "success", text: "Ключ DeepSeek удалён. Отчёты отключены." });
-    onChanged(EMPTY_STATUS, "deleted");
+    onChanged(EMPTY_CREDENTIAL_STATUS, "deleted");
   }, [clearDraft, onChanged]);
 
   const remove = useCallback(async () => {
-    if (!safeStatus.present || mutationLock.current) return;
+    if (!safeStatus.present || mutationLock.current || suspendedRef.current) return;
     mutationLock.current = "delete";
     const requestGeneration = generation.current;
     setBusy("delete");
@@ -191,7 +181,8 @@ export function CredentialEditor({
         try {
           const reconciled = await api.request<unknown>("/api/v1/credentials/deepseek");
           if (!mounted.current || generation.current !== requestGeneration) return;
-          if (isSafeStatus(reconciled) && !reconciled.present) {
+          const projected = exactCredentialStatus(reconciled);
+          if (projected && !projected.present) {
             adoptDeleted();
             return;
           }
@@ -201,7 +192,7 @@ export function CredentialEditor({
       }
       if (!mounted.current || generation.current !== requestGeneration) return;
       setConfirmation(null);
-      setNotice({ kind: "error", text: errorMessage(error), action: "delete" });
+      setNotice({ kind: "error", text: deleteErrorMessage(error), action: "delete" });
     } finally {
       if (mutationLock.current === "delete") mutationLock.current = null;
       if (mounted.current && generation.current === requestGeneration) setBusy(null);
@@ -209,6 +200,7 @@ export function CredentialEditor({
   }, [adoptDeleted, onUnauthorized, safeStatus.present]);
 
   const retrySave = () => {
+    if (suspendedRef.current) return;
     setNotice(null);
     if (safeStatus.present) setConfirmation("replace");
     else void put();
@@ -230,8 +222,8 @@ export function CredentialEditor({
         {safeStatus.present ? (
           <div className="credential-mask" aria-label="Сохранённый ключ">
             <span>Текущий ключ</span>
-            {safeMask(safeStatus.key_mask) ? (
-              <code>{safeMask(safeStatus.key_mask)}</code>
+            {safeCredentialMask(safeStatus.key_mask) ? (
+              <code>{safeCredentialMask(safeStatus.key_mask)}</code>
             ) : (
               <span>Маска ключа недоступна</span>
             )}
@@ -244,7 +236,7 @@ export function CredentialEditor({
           <label htmlFor="deepseek-new-key">Новый ключ</label>
           <input
             autoComplete="new-password"
-            disabled={Boolean(busy)}
+            disabled={Boolean(busy) || suspended}
             id="deepseek-new-key"
             maxLength={4096}
             onChange={(event) => {
@@ -263,10 +255,10 @@ export function CredentialEditor({
           <div className={`notice notice--${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>
             <span>{notice.text}</span>
             {notice.action === "save" ? (
-              <button disabled={Boolean(busy)} type="button" onClick={retrySave}>Повторить сохранение</button>
+              <button disabled={Boolean(busy) || suspended} type="button" onClick={retrySave}>Повторить сохранение</button>
             ) : null}
             {notice.action === "delete" ? (
-              <button disabled={Boolean(busy)} type="button" onClick={() => { setNotice(null); setConfirmation("delete"); }}>
+              <button disabled={Boolean(busy) || suspended} type="button" onClick={() => { if (!suspendedRef.current) { setNotice(null); setConfirmation("delete"); } }}>
                 Повторить удаление
               </button>
             ) : null}
@@ -276,7 +268,7 @@ export function CredentialEditor({
         <div className="editor-actions credential-actions">
           <button
             className="button button--primary"
-            disabled={!hasDraft || Boolean(busy) || Boolean(confirmation)}
+            disabled={!hasDraft || Boolean(busy) || Boolean(confirmation) || suspended}
             type="button"
             onClick={requestSave}
           >
@@ -285,9 +277,9 @@ export function CredentialEditor({
           {safeStatus.present ? (
             <button
               className="button button--text-danger"
-              disabled={Boolean(busy)}
+              disabled={Boolean(busy) || suspended}
               type="button"
-              onClick={() => setConfirmation("delete")}
+              onClick={() => { if (!suspendedRef.current) setConfirmation("delete"); }}
             >
               Удалить ключ
             </button>
@@ -300,7 +292,7 @@ export function CredentialEditor({
         <p>После добавления ключа отчёты включаются. При удалении ключа все ваши отчёты отключаются до следующего добавления.</p>
       </aside>
 
-      {confirmation === "replace" ? (
+      {!suspended && confirmation === "replace" ? (
         <ConfirmSheet
           title="Заменить ключ DeepSeek?"
           description="Текущий ключ перестанет использоваться. Новый ключ будет проверен перед сохранением."
@@ -311,7 +303,7 @@ export function CredentialEditor({
         />
       ) : null}
 
-      {confirmation === "delete" ? (
+      {!suspended && confirmation === "delete" ? (
         <ConfirmSheet
           title="Удалить ключ DeepSeek?"
           description="Ключ будет удалён, а все отчёты будут отключены до добавления нового ключа."

@@ -86,7 +86,54 @@ describe("CredentialEditor", () => {
     );
 
     expect(document.body.textContent).not.toContain("sk-existing-plaintext");
-    expect(screen.getByText("Маска ключа недоступна")).not.toBeNull();
+    expect(screen.getByText("Ключ не добавлен")).not.toBeNull();
+  });
+
+  it.each([
+    ["…", true],
+    ["abc…defg", true],
+    ["sk-…abcd", true],
+    ["sk-live-secret…abcd", false],
+    ["ab…cdef", false],
+    ["abcd…efgh", false],
+    ["abc…def!", false],
+    ["abc…дефг", false],
+    ["abc...defg", false],
+  ])("accepts only the exact backend mask grammar for %s", (keyMask, accepted) => {
+    render(
+      <CredentialEditor
+        status={{ ...storedStatus, key_mask: keyMask }}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    if (accepted) expect(screen.getByText(keyMask)).not.toBeNull();
+    else {
+      expect(document.body.textContent).not.toContain(keyMask);
+      expect(screen.getByText("Ключ не добавлен")).not.toBeNull();
+    }
+  });
+
+  it("projects an untrusted status prop before retaining it locally", () => {
+    const status = {
+      ...storedStatus,
+      key_mask: "abc…defg",
+      ciphertext: "forbidden-ciphertext",
+      model: "forbidden-model",
+      base_url: "https://forbidden.example",
+    } as unknown as DeepSeekCredentialStatus;
+    const view = render(<CredentialEditor status={status} onChanged={vi.fn()} />);
+    expect(screen.getByText("abc…defg")).not.toBeNull();
+
+    Object.assign(status, {
+      present: false,
+      key_mask: "sk-live-secret…abcd",
+      ciphertext: "changed-forbidden-ciphertext",
+    });
+    view.rerender(<CredentialEditor status={status} onChanged={vi.fn()} />);
+
+    expect(document.body.textContent).not.toContain("sk-live-secret");
+    expect(document.body.textContent).not.toContain("forbidden");
   });
 
   it("sends a complete new key and adopts only the safe PUT response", async () => {
@@ -160,6 +207,25 @@ describe("CredentialEditor", () => {
     expect(screen.getByRole("button", { name: "Повторить сохранение" })).not.toBeNull();
   });
 
+  it("never stores or renders credential PUT error messages or fields", async () => {
+    const secret = "sk-submitted-private-value";
+    mockRequest.mockRejectedValueOnce(new ApiError(
+      422,
+      "invalid_credential",
+      `Ключ отклонён: ${secret}`,
+      { key: secret, root: `echo ${secret}` },
+    ));
+    render(<CredentialEditor status={emptyStatus} onChanged={vi.fn()} />);
+    const input = screen.getByLabelText("Новый ключ") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: secret } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить ключ" }));
+
+    expect(await screen.findByText("Ключ DeepSeek отклонён провайдером")).not.toBeNull();
+    expect(document.body.textContent).not.toContain(secret);
+    expect(document.body.textContent).not.toContain("echo");
+    expect(input.value).toBe(secret);
+  });
+
   it("requires confirmation before DELETE and reports that reports were disabled", async () => {
     const onChanged = vi.fn();
     mockRequest.mockResolvedValueOnce(undefined);
@@ -190,6 +256,21 @@ describe("CredentialEditor", () => {
     fireEvent.click(retry);
     expect(screen.getByRole("dialog")).not.toBeNull();
     expect(mockRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("never stores or renders DELETE or reconciliation error messages and fields", async () => {
+    const secret = "sk-delete-private-value";
+    mockRequest
+      .mockRejectedValueOnce(new ApiError(0, "network_error", `DELETE ${secret}`, { key: secret }))
+      .mockRejectedValueOnce(new ApiError(503, "unavailable", `GET ${secret}`, { root: secret }));
+    render(<CredentialEditor status={storedStatus} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Удалить ключ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
+
+    expect(await screen.findByText("Не удалось подтвердить удаление ключа. Проверьте соединение и повторите попытку.")).not.toBeNull();
+    expect(document.body.textContent).not.toContain(secret);
+    expect(document.body.textContent).not.toContain("DELETE");
+    expect(document.body.textContent).not.toContain("GET");
   });
 
   it("reconciles an ambiguous DELETE with a safe GET instead of sending DELETE twice", async () => {
