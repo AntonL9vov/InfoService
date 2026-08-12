@@ -191,6 +191,43 @@ async def test_worker_delivers_one_detailed_safe_failure_notice() -> None:
 
 
 @pytest.mark.asyncio
+async def test_worker_never_persists_or_delivers_diagnostic_secret_dumps() -> None:
+    context = _context()
+    store = MemoryRunStore(context)
+    error_text = (
+        "provider unavailable TELEGRAM_BOT_TOKEN=telegram-test-token "
+        "DATABASE_URL=postgresql://dbuser:db-password@db.example.test/app\n"
+        "Traceback (most recent call last):\n"
+        '  File "/tmp/service.py", line 1'
+    )
+    delivery = SimpleNamespace(send=AsyncMock(return_value=DeliveryResult("sent")))
+    worker = ExecutionService(
+        store=store,
+        executor=SimpleNamespace(execute=AsyncMock(side_effect=ValueError(error_text))),
+        delivery=delivery,
+        renderer=TelegramReportRenderer(),
+        cipher=SimpleNamespace(decrypt=lambda _: "runtime-secret"),
+        worker_id="test",
+        sleep=AsyncMock(),
+    )
+
+    await worker.run_once()
+
+    persisted = store.failed[0][1]
+    delivered = delivery.send.await_args.args[1].messages[0]
+    for forbidden in (
+        "telegram-test-token",
+        "postgresql://",
+        "db-password",
+        "db.example.test",
+        "Traceback",
+        "service.py",
+    ):
+        assert forbidden not in persisted
+        assert forbidden not in delivered
+
+
+@pytest.mark.asyncio
 async def test_lost_failure_claim_is_not_delivered():
     context = _context()
     store = MemoryRunStore(context)

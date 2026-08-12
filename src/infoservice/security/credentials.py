@@ -23,6 +23,19 @@ _SECRET_ASSIGNMENT_PATTERN = re.compile(
     r"(?i)\b(password|passwd|token|api[_-]?key|secret)\b(\s*[:=]\s*)([^\s,;]+)"
 )
 _URL_USERINFO_PATTERN = re.compile(r"(?<=://)([^/@\s:]+):([^/@\s]+)@")
+_ENV_SECRET_ASSIGNMENT_PATTERN = re.compile(
+    r"""(?ix)
+    (?P<label>\b(?:TELEGRAM_BOT_TOKEN|APP_ENCRYPTION_KEY|DATABASE_URL)\b)
+    (?P<separator>[\"']?\s*[:=]\s*)
+    (?P<value>
+        \"(?:[^\"\\]|\\.)*\"
+        | '(?:[^'\\]|\\.)*'
+        | [^\s,;}\])]+
+    )
+    """
+)
+_ENVIRON_DUMP_PATTERN = re.compile(r"(?is)\benviron\(\{.*?\}\)")
+_TRACEBACK_PATTERN = re.compile(r"(?is)\btraceback \(most recent call last\):.*")
 
 
 def redact_secret_text(value: object, *, secrets: tuple[str, ...] = ()) -> str:
@@ -36,6 +49,12 @@ def redact_secret_text(value: object, *, secrets: tuple[str, ...] = ()) -> str:
     text = str(value)
     for secret in sorted((item for item in secrets if item), key=len, reverse=True):
         text = text.replace(secret, "[REDACTED]")
+    text = _ENVIRON_DUMP_PATTERN.sub("[REDACTED]", text)
+    text = _ENV_SECRET_ASSIGNMENT_PATTERN.sub(
+        lambda match: f"{match['label']}{match['separator']}[REDACTED]",
+        text,
+    )
+    text = _TRACEBACK_PATTERN.sub("[REDACTED]", text)
     text = _BEARER_PATTERN.sub(r"\1[REDACTED]", text)
     text = _SECRET_ASSIGNMENT_PATTERN.sub(r"\1\2[REDACTED]", text)
     text = _URL_USERINFO_PATTERN.sub(r"\1:[REDACTED]@", text)

@@ -78,3 +78,25 @@ def test_redact_secret_text_removes_runtime_and_structured_secrets() -> None:
     assert "dbpass" not in text
     assert "runtime-odd-secret" not in text
     assert text.count("[REDACTED]") >= 4
+
+
+def test_redact_secret_text_removes_environment_credentials_and_diagnostic_dumps() -> None:
+    text = redact_secret_text(
+        "provider unavailable "
+        "TELEGRAM_BOT_TOKEN=telegram-test-token "
+        "APP_ENCRYPTION_KEY='fernet-test-key' "
+        "DATABASE_URL=postgresql://dbuser:db-password@db.example.test/app "
+        "environ({'PATH': '/tmp', 'TELEGRAM_BOT_TOKEN': 'telegram-test-token'}) "
+        "Traceback (most recent call last):\n"
+        '  File "/tmp/service.py", line 1'
+    )
+
+    assert "provider unavailable" in text
+    assert "telegram-test-token" not in text
+    assert "fernet-test-key" not in text
+    assert "postgresql://" not in text
+    assert "db-password" not in text
+    assert "db.example.test" not in text
+    assert "environ(" not in text
+    assert "Traceback" not in text
+    assert "service.py" not in text
