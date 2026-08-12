@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Awaitable, Callable
+from zoneinfo import ZoneInfo
 
 from aiogram import html
 from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
@@ -51,6 +52,87 @@ class TelegramReportRenderer:
             result.markdown.encode("utf-8"), filename=f"report-{report_date}.md"
         )
         return RenderedReport(messages=[self._overview(header, result.items)], document=document)
+
+    def render_failure(
+        self,
+        report_name: str,
+        scheduled_for: datetime,
+        timezone_name: str,
+        error_summary: str,
+    ) -> RenderedReport:
+        try:
+            local_time = scheduled_for.astimezone(ZoneInfo(timezone_name))
+        except Exception:
+            local_time = scheduled_for.astimezone(timezone.utc)
+
+        title = Text(Bold("❌ Ошибка отчёта"), "\n", report_name).as_html()
+        details = Text(
+            "\nЗапуск: ", local_time.strftime("%d.%m.%Y %H:%M"),
+            "\nОшибка: ", error_summary,
+        ).as_html()
+        hint = (
+            "\nсохраните ключ DeepSeek заново в разделе «API-ключи»."
+            if error_summary.startswith("InvalidToken")
+            else ""
+        )
+        message = self._fit_failure_message(title, details, hint)
+        return RenderedReport(messages=[message])
+
+    @staticmethod
+    def _fit_failure_message(title: str, details: str, hint: str) -> str:
+        """Keep failure markup valid while bounding untrusted title and details."""
+        if len(title) + len(details) + len(hint) <= MESSAGE_LIMIT:
+            return f"{title}{details}{hint}"
+
+        available = max(0, MESSAGE_LIMIT - len(hint))
+        title_limit = min(len(title), available // 2)
+        details_limit = available - title_limit
+        bounded_title = TelegramReportRenderer._bounded_html_prefix(title, title_limit)
+        bounded_details = TelegramReportRenderer._bounded_html_prefix(details, details_limit)
+        return f"{bounded_title}{bounded_details}{hint}"
+
+    @staticmethod
+    def _bounded_html_prefix(value: str, limit: int) -> str:
+        """Truncate generated Telegram HTML at entity/tag boundaries."""
+        if len(value) <= limit:
+            return value
+        if limit <= 0:
+            return ""
+
+        tokens = re.findall(r"<[^>]*>|&(?:amp|lt|gt|quot);|.", value, re.DOTALL)
+        result: list[str] = []
+        used = 0
+        content_limit = max(0, limit - 1)
+        open_tags: list[str] = []
+        for token in tokens:
+            if token.startswith("<"):
+                if token.startswith("</"):
+                    tag = token[2 : token.find(">")]
+                    if tag not in open_tags:
+                        continue
+                if used + len(token) > content_limit:
+                    break
+                result.append(token)
+                used += len(token)
+                if token.startswith("</"):
+                    open_tags.remove(token[2 : token.find(">")])
+                elif not token.endswith("/>"):
+                    open_tags.append(token[1 : token.find(" ") if " " in token else token.find(">")])
+                continue
+
+            if used + len(token) > content_limit:
+                break
+            result.append(token)
+            used += len(token)
+
+        truncated = len("".join(result)) < len(value)
+        if truncated and used < limit:
+            result.append("…")
+        for tag in reversed(open_tags):
+            closing = f"</{tag}>"
+            if sum(map(len, result)) + len(closing) <= limit:
+                result.append(closing)
+        return "".join(result)
 
     @staticmethod
     def _header_markup(value: str) -> str:

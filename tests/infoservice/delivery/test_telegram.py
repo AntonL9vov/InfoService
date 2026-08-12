@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
 
-from src.infoservice.delivery.telegram import TelegramDelivery, TelegramReportRenderer
+from src.infoservice.delivery.telegram import MESSAGE_LIMIT, TelegramDelivery, TelegramReportRenderer
 from src.infoservice.execution.contracts import ReportExecutionResult
 from src.models import ContentItem, SourceType
 
@@ -90,6 +90,37 @@ def test_renderer_produces_valid_html_header_markup(renderer: TelegramReportRend
     rendered = renderer.render(_result(), "AI <daily>")
 
     assert rendered.messages == ["<b>AI &lt;daily&gt;</b>"]
+    assert _is_valid_html(rendered.messages[0])
+
+
+def test_failure_renderer_returns_safe_delivery_contract(renderer: TelegramReportRenderer) -> None:
+    rendered = renderer.render_failure(
+        "Новости <Москвы>",
+        datetime(2026, 8, 12, 14, 1, tzinfo=timezone.utc),
+        "Europe/Moscow",
+        "InvalidToken: ",
+    )
+
+    assert rendered.document is None
+    assert len(rendered.messages) == 1
+    message = rendered.messages[0]
+    assert "Новости &lt;Москвы&gt;" in message
+    assert "12.08.2026 17:01" in message
+    assert "InvalidToken" in message
+    assert "сохраните ключ DeepSeek заново" in message
+    assert _is_valid_html(message)
+
+
+def test_failure_renderer_bounds_untrusted_details(renderer: TelegramReportRenderer) -> None:
+    rendered = renderer.render_failure(
+        "x" * 5000,
+        datetime(2026, 8, 12, tzinfo=timezone.utc),
+        "UTC",
+        "ValueError: <broken> " + "z" * 5000,
+    )
+
+    assert len(rendered.messages[0]) <= MESSAGE_LIMIT
+    assert "<broken>" not in rendered.messages[0]
     assert _is_valid_html(rendered.messages[0])
 
 
