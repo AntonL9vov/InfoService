@@ -343,6 +343,7 @@ def test_ngrok_runbook_domains_match_the_static_pages_connect_policy():
     assert "даже если там показан другой ngrok-суффикс" not in ngrok
     assert "https://*.ngrok.dev" in headers
     assert "https://*.ngrok-free.app" in headers
+    assert "https://*.ngrok-free.dev" in headers
 
 
 def test_home_server_guide_targets_the_private_operations_repository():

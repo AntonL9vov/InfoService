@@ -178,7 +178,7 @@ ENV_FILE=.env.example docker compose --env-file .env.example config --quiet
 2. В разделе **Domains** скопируйте назначенный аккаунту бесплатный development
    domain. У нового аккаунта это обычно hostname вида
    `assigned-name.ngrok-free.app`; поддерживаются только hostname с суффиксом
-   `.ngrok-free.app` или `.ngrok.dev`, потому что именно эти API origins разрешены
+   `.ngrok-free.app`, `.ngrok-free.dev` или `.ngrok.dev`, потому что именно эти API origins разрешены
    статическим CSP Pages. Если Dashboard выдаёт другой ngrok-суффикс, сначала
    отдельным проверенным изменением добавьте его точный HTTPS origin в
    `frontend/public/_headers` и тест CSP. В `NGROK_DOMAIN` нужен только hostname:
@@ -242,7 +242,7 @@ production-gate, а не рекомендация. Не подключайте P
 headers Pages. Исключение `script-src https://telegram.org` необходимо только
 для официального Telegram Web App bridge из `index.html`; не расширяйте его на
 другие script-hosts. `connect-src` разрешает production API на выделенном
-`*.ngrok.dev` или `*.ngrok-free.app`. Заголовок `X-Frame-Options` намеренно не
+`*.ngrok.dev`, `*.ngrok-free.app` или `*.ngrok-free.dev`. Заголовок `X-Frame-Options` намеренно не
 задаётся, потому что Telegram Web может открывать Mini App во frame; это
 ограничено директивой `frame-ancestors` доменами Telegram.
 
