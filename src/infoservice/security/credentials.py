@@ -18,6 +18,11 @@ SECRET_PREFIXES = (
 _API_KEY_PATTERN = re.compile(
     rf"(?<![A-Za-z0-9_-])(?:{'|'.join(map(re.escape, SECRET_PREFIXES))})[A-Za-z0-9_-]+"
 )
+_BEARER_PATTERN = re.compile(r"(?i)(bearer\s+)[^\s,;]+")
+_SECRET_ASSIGNMENT_PATTERN = re.compile(
+    r"(?i)\b(password|passwd|token|api[_-]?key|secret)\b(\s*[:=]\s*)([^\s,;]+)"
+)
+_URL_USERINFO_PATTERN = re.compile(r"(?<=://)([^/@\s:]+):([^/@\s]+)@")
 
 
 def redact_secret_text(value: object, *, secrets: tuple[str, ...] = ()) -> str:
@@ -31,6 +36,9 @@ def redact_secret_text(value: object, *, secrets: tuple[str, ...] = ()) -> str:
     text = str(value)
     for secret in sorted((item for item in secrets if item), key=len, reverse=True):
         text = text.replace(secret, "[REDACTED]")
+    text = _BEARER_PATTERN.sub(r"\1[REDACTED]", text)
+    text = _SECRET_ASSIGNMENT_PATTERN.sub(r"\1\2[REDACTED]", text)
+    text = _URL_USERINFO_PATTERN.sub(r"\1:[REDACTED]@", text)
     return _API_KEY_PATTERN.sub("[REDACTED]", text)
 
 

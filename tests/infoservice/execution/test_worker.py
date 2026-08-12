@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
-from src.infoservice.delivery.telegram import DeliveryResult
+from src.infoservice.delivery.telegram import DeliveryResult, RenderedReport, TelegramReportRenderer
 from src.infoservice.execution.contracts import ReportExecutionResult
 from src.infoservice.execution.worker import ExecutionContext, ExecutionService
 from src.infoservice.scheduling.repository import ClaimedRun
@@ -51,7 +51,10 @@ class MemoryRunStore:
 
 def _context() -> ExecutionContext:
     now = datetime.now(timezone.utc)
-    report = SimpleNamespace(id=uuid4(), name="Morning", custom_instruction=None, lookback_hours=24)
+    report = SimpleNamespace(
+        id=uuid4(), name="Morning", custom_instruction=None, lookback_hours=24,
+        language="ru", timezone="Europe/Moscow",
+    )
     credential = SimpleNamespace(ciphertext=b"encrypted", model="deepseek-v4-flash")
     return ExecutionContext(
         claim=ClaimedRun(uuid4(), report.id, now, "test", now),
@@ -140,7 +143,7 @@ async def test_worker_sends_safe_notice_when_every_source_failed():
         fetch_report={"sources": [{"source": "RSS Feeds", "status": "failure", "error": "sk-private-key"}]}, usage={},
     )
     delivery = SimpleNamespace(send=AsyncMock(return_value=DeliveryResult("sent")))
-    renderer = SimpleNamespace(render=Mock(return_value="unsafe sk-private-key"))
+    renderer = TelegramReportRenderer()
     worker = ExecutionService(
         store=store, executor=SimpleNamespace(execute=AsyncMock(return_value=result)), delivery=delivery, renderer=renderer,
         cipher=SimpleNamespace(decrypt=lambda value: "sk-private-key"), worker_id="test", sleep=AsyncMock(),
@@ -148,11 +151,83 @@ async def test_worker_sends_safe_notice_when_every_source_failed():
 
     await worker.run_once()
 
-    message = delivery.send.await_args.args[1]
+    rendered = delivery.send.await_args.args[1]
     assert store.succeeded[0][2] == "failed"
-    assert "sk-private-key" not in message
-    assert "Не удалось" in message
-    renderer.render.assert_not_called()
+    assert isinstance(rendered, RenderedReport)
+    assert "sk-private-key" not in rendered.messages[0]
+    assert "RSS Feeds" in rendered.messages[0]
+
+
+@pytest.mark.asyncio
+async def test_worker_delivers_one_detailed_safe_failure_notice() -> None:
+    context = _context()
+    store = MemoryRunStore(context)
+    runtime_key = "nonstandard-runtime-secret"
+    executor = SimpleNamespace(
+        execute=AsyncMock(side_effect=ValueError(f"provider rejected password=hunter2 {runtime_key}"))
+    )
+    delivery = SimpleNamespace(send=AsyncMock(return_value=DeliveryResult("sent")))
+    worker = ExecutionService(
+        store=store,
+        executor=executor,
+        delivery=delivery,
+        renderer=TelegramReportRenderer(),
+        cipher=SimpleNamespace(decrypt=lambda _: runtime_key),
+        worker_id="test",
+        sleep=AsyncMock(),
+    )
+
+    await worker.run_once()
+
+    assert len(store.failed) == 1
+    delivery.send.assert_awaited_once()
+    rendered = delivery.send.await_args.args[1]
+    assert isinstance(rendered, RenderedReport)
+    message = rendered.messages[0]
+    assert "ValueError" in message
+    assert "Morning" in message
+    assert runtime_key not in message
+    assert "hunter2" not in message
+
+
+@pytest.mark.asyncio
+async def test_lost_failure_claim_is_not_delivered():
+    context = _context()
+    store = MemoryRunStore(context)
+    store.finalize = False
+    delivery = SimpleNamespace(send=AsyncMock())
+    worker = ExecutionService(
+        store=store,
+        executor=SimpleNamespace(execute=AsyncMock(side_effect=ValueError("provider rejected"))),
+        delivery=delivery,
+        renderer=TelegramReportRenderer(),
+        cipher=SimpleNamespace(decrypt=lambda _: "runtime-secret"),
+        worker_id="test",
+        sleep=AsyncMock(),
+    )
+
+    await worker.run_once()
+
+    delivery.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failure_delivery_error_does_not_change_persisted_failure() -> None:
+    context = _context()
+    store = MemoryRunStore(context)
+    worker = ExecutionService(
+        store=store,
+        executor=SimpleNamespace(execute=AsyncMock(side_effect=ValueError("provider rejected"))),
+        delivery=SimpleNamespace(send=AsyncMock(side_effect=OSError("telegram unavailable"))),
+        renderer=TelegramReportRenderer(),
+        cipher=SimpleNamespace(decrypt=lambda _: "runtime-secret"),
+        worker_id="test",
+        sleep=AsyncMock(),
+    )
+
+    await worker.run_once()
+
+    assert len(store.failed) == 1
 
 
 @pytest.mark.asyncio
@@ -198,7 +273,7 @@ async def test_invalid_key_fails_without_retry_and_is_redacted():
     delivery = SimpleNamespace(send=AsyncMock(return_value=DeliveryResult("sent")))
     worker = ExecutionService(
         store=store, executor=SimpleNamespace(execute=AsyncMock()),
-        delivery=delivery, renderer=SimpleNamespace(render=AsyncMock()),
+        delivery=delivery, renderer=TelegramReportRenderer(),
         cipher=cipher, worker_id="test", sleep=AsyncMock(),
     )
 
@@ -207,7 +282,7 @@ async def test_invalid_key_fails_without_retry_and_is_redacted():
     assert store.attempts == 1
     assert len(store.failed) == 1
     assert "sk-secret-key" not in store.failed[0][1]
-    assert "sk-secret-key" not in delivery.send.await_args.args[1]
+    assert "sk-secret-key" not in delivery.send.await_args.args[1].messages[0]
 
 
 @pytest.mark.asyncio

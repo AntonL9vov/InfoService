@@ -16,7 +16,7 @@ from sqlalchemy.orm import joinedload
 
 from src.infoservice.db.models import LLMCredential, Report, ReportRun, RunStatus, SourceRunResult, SourceRunStatus
 from src.infoservice.execution.contracts import ReportExecutionRequest, ReportExecutionResult
-from src.infoservice.security.credentials import CredentialCipher
+from src.infoservice.security.credentials import CredentialCipher, redact_secret_text
 from src.infoservice.scheduling.repository import ClaimedRun, RunRepository
 
 logger = logging.getLogger(__name__)
@@ -140,30 +140,74 @@ class ExecutionService:
                 await self.store.record_attempt(context)
                 plaintext = self.cipher.decrypt(_ciphertext(context.credential))
                 result = await self._execute_with_retries(context, plaintext)
+                result = _with_sanitized_source_errors(result, runtime_secret=plaintext)
                 status = _result_status(result.fetch_report)
                 finalized = await self.store.record_success(context, result, status)
                 if finalized is False:
                     logger.info("report_run_lost_claim", extra={"run_id": str(claim.id), "report_id": str(claim.report_id)})
                     return True
                 try:
-                    rendered = _failure_notification(context.report) if status == "failed" else self.renderer.render(
-                        _with_presentation_context(result, context.report, status), context.report.name
-                    )
+                    if status == "failed":
+                        safe_summary = _aggregate_failure_summary(result.fetch_report)
+                        rendered = self.renderer.render_failure(
+                            context.report.name,
+                            context.claim.scheduled_for,
+                            context.report.timezone or "UTC",
+                            safe_summary,
+                        )
+                    else:
+                        safe_summary = None
+                        rendered = self.renderer.render(
+                            _with_presentation_context(result, context.report, status), context.report.name
+                        )
                     delivery = await self.delivery.send(context.chat_id, rendered)
                     delivery_status = getattr(delivery, "status", "unknown")
+                    if status == "failed" and delivery_status != "sent":
+                        logger.warning("report_failure_notification_failed", extra={"run_id": str(claim.id)})
                 except Exception:
                     delivery_status = "failed"
-                    logger.warning("report_delivery_failed", extra={"run_id": str(claim.id), "report_id": str(claim.report_id)})
-                logger.info("report_run_finished", extra={"run_id": str(claim.id), "report_id": str(claim.report_id), "status": status, "duration_ms": int((datetime.now(timezone.utc)-started).total_seconds()*1000), "items_seen": result.all_items_count, "items_selected": len(result.items), "delivery_status": delivery_status})
+                    logger.warning(
+                        "report_failure_notification_failed" if status == "failed" else "report_delivery_failed",
+                        extra={"run_id": str(claim.id), "report_id": str(claim.report_id)},
+                    )
+                log_extra = {
+                    "run_id": str(claim.id),
+                    "report_id": str(claim.report_id),
+                    "status": status,
+                    "duration_ms": int((datetime.now(timezone.utc) - started).total_seconds() * 1000),
+                    "items_seen": result.all_items_count,
+                    "items_selected": len(result.items),
+                    "delivery_status": delivery_status,
+                }
+                if safe_summary is not None:
+                    log_extra["error"] = safe_summary
+                logger.info("report_run_finished", extra=log_extra)
             except Exception as error:
                 if context is not None:
-                    finalized = await self.store.record_failure(context, _safe_error(f"{type(error).__name__}: {error}"))
+                    safe_summary = _failure_summary(error, runtime_secret=plaintext)
+                    finalized = await self.store.record_failure(context, safe_summary)
                     if finalized is not False:
                         try:
-                            await self.delivery.send(context.chat_id, _failure_notification(context.report))
+                            rendered = self.renderer.render_failure(
+                                context.report.name,
+                                context.claim.scheduled_for,
+                                context.report.timezone or "UTC",
+                                safe_summary,
+                            )
+                            delivery_result = await self.delivery.send(context.chat_id, rendered)
+                            if getattr(delivery_result, "status", "failed") != "sent":
+                                logger.warning("report_failure_notification_failed", extra={"run_id": str(claim.id)})
                         except Exception:
                             logger.warning("report_failure_notification_failed", extra={"run_id": str(claim.id)})
-                logger.warning("report_run_failed", extra={"run_id": str(claim.id), "report_id": str(claim.report_id), "error": _safe_error(f"{type(error).__name__}: {error}")})
+                    logger.warning(
+                        "report_run_failed",
+                        extra={"run_id": str(claim.id), "report_id": str(claim.report_id), "error": safe_summary},
+                    )
+                else:
+                    logger.warning(
+                        "report_run_failed",
+                        extra={"run_id": str(claim.id), "report_id": str(claim.report_id), "error": _failure_summary(error)},
+                    )
             finally:
                 plaintext = ""
                 heartbeat_stop.set()
@@ -304,11 +348,39 @@ def _with_presentation_context(result: ReportExecutionResult, report: Any, statu
     )
 
 
-def _failure_notification(report: Any) -> str:
-    language = str(getattr(report, "language", "ru")).casefold()
-    if language.startswith("en"):
-        return "We could not collect this report right now. Please try again later."
-    return "Не удалось собрать отчёт. Попробуйте ещё раз позже."
+def _with_sanitized_source_errors(result: ReportExecutionResult, *, runtime_secret: str) -> ReportExecutionResult:
+    if not isinstance(result.fetch_report, dict):
+        return result
+    sources = result.fetch_report.get("sources")
+    if not isinstance(sources, list):
+        return result
+    sanitized_sources = [
+        {
+            **outcome,
+            "error": redact_secret_text(outcome.get("error", ""), secrets=(runtime_secret,) if runtime_secret else ()),
+        }
+        if isinstance(outcome, dict) and outcome.get("status") == "failure"
+        else outcome
+        for outcome in sources
+    ]
+    return replace(result, fetch_report={**result.fetch_report, "sources": sanitized_sources})
+
+
+def _aggregate_failure_summary(fetch_report: Any) -> str:
+    return redact_secret_text(
+        "; ".join(
+            f"{str(outcome.get('source', 'unknown source')).strip() or 'unknown source'}: {outcome.get('error', '')}"
+            for outcome in _source_outcomes(fetch_report)
+            if outcome.get("status") == "failure"
+        )
+    )[:1000]
+
+
+def _failure_summary(error: Exception, *, runtime_secret: str = "") -> str:
+    return redact_secret_text(
+        f"{type(error).__name__}: {error}",
+        secrets=(runtime_secret,) if runtime_secret else (),
+    )[:1000]
 
 
 def _is_retryable(error: Exception) -> bool:
@@ -321,9 +393,4 @@ def _is_retryable(error: Exception) -> bool:
 
 
 def _safe_error(value: str) -> str:
-    return _redact(value)[:1000]
-
-
-def _redact(value: str) -> str:
-    from src.infoservice.security.credentials import _API_KEY_PATTERN
-    return _API_KEY_PATTERN.sub("[REDACTED]", value)
+    return redact_secret_text(value)[:1000]

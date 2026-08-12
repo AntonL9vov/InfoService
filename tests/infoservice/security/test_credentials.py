@@ -1,7 +1,7 @@
 from cryptography.fernet import Fernet
 import pytest
 
-from src.infoservice.security.credentials import CredentialCipher
+from src.infoservice.security.credentials import CredentialCipher, redact_secret_text
 
 
 @pytest.fixture
@@ -65,3 +65,16 @@ def test_cipher_rejects_an_invalid_fernet_key_without_echoing_it():
         CredentialCipher(invalid_key)
 
     assert invalid_key not in str(exc.value)
+
+
+def test_redact_secret_text_removes_runtime_and_structured_secrets() -> None:
+    text = redact_secret_text(
+        "Bearer abc123 password=hunter2 https://user:dbpass@example.test runtime-odd-secret",
+        secrets=("runtime-odd-secret",),
+    )
+
+    assert "abc123" not in text
+    assert "hunter2" not in text
+    assert "dbpass" not in text
+    assert "runtime-odd-secret" not in text
+    assert text.count("[REDACTED]") >= 4
