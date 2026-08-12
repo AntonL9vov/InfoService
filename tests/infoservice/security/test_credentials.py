@@ -86,6 +86,7 @@ def test_redact_secret_text_removes_environment_credentials_and_diagnostic_dumps
         "TELEGRAM_BOT_TOKEN=telegram-test-token "
         "APP_ENCRYPTION_KEY='fernet-test-key' "
         "DATABASE_URL=postgresql://dbuser:db-password@db.example.test/app "
+        "DATABASE_URL 'postgresql://dbuser:db-password@db.example.test/app' "
         "environ({'PATH': '/tmp', 'TELEGRAM_BOT_TOKEN': 'telegram-test-token'}) "
         "Traceback (most recent call last):\n"
         '  File "/tmp/service.py", line 1'

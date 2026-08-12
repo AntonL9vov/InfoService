@@ -26,7 +26,7 @@ _URL_USERINFO_PATTERN = re.compile(r"(?<=://)([^/@\s:]+):([^/@\s]+)@")
 _ENV_SECRET_ASSIGNMENT_PATTERN = re.compile(
     r"""(?ix)
     (?P<label>\b(?:TELEGRAM_BOT_TOKEN|APP_ENCRYPTION_KEY|DATABASE_URL)\b)
-    (?P<separator>[\"']?\s*[:=]\s*)
+    (?P<separator>(?:[\"']?\s*[:=]\s*|\s+))
     (?P<value>
         \"(?:[^\"\\]|\\.)*\"
         | '(?:[^'\\]|\\.)*'
