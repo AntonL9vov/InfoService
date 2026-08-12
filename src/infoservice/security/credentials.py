@@ -23,6 +23,9 @@ _SECRET_ASSIGNMENT_PATTERN = re.compile(
     r"(?i)\b(password|passwd|token|api[_-]?key|secret)\b(\s*[:=]\s*)([^\s,;]+)"
 )
 _URL_USERINFO_PATTERN = re.compile(r"(?<=://)([^/@\s:]+):([^/@\s]+)@")
+_DATABASE_URL_PATTERN = re.compile(
+    r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis)(?:\+[a-z0-9_-]+)?://[^\s,;\]\[}\{<>'\"]+"
+)
 _ENV_SECRET_ASSIGNMENT_PATTERN = re.compile(
     r"""(?ix)
     (?P<label>\b(?:TELEGRAM_BOT_TOKEN|APP_ENCRYPTION_KEY|DATABASE_URL)\b)
@@ -57,6 +60,7 @@ def redact_secret_text(value: object, *, secrets: tuple[str, ...] = ()) -> str:
     text = _TRACEBACK_PATTERN.sub("[REDACTED]", text)
     text = _BEARER_PATTERN.sub(r"\1[REDACTED]", text)
     text = _SECRET_ASSIGNMENT_PATTERN.sub(r"\1\2[REDACTED]", text)
+    text = _DATABASE_URL_PATTERN.sub("[REDACTED]", text)
     text = _URL_USERINFO_PATTERN.sub(r"\1:[REDACTED]@", text)
     return _API_KEY_PATTERN.sub("[REDACTED]", text)
 

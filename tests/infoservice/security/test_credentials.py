@@ -101,3 +101,16 @@ def test_redact_secret_text_removes_environment_credentials_and_diagnostic_dumps
     assert "environ(" not in text
     assert "Traceback" not in text
     assert "service.py" not in text
+
+
+def test_redact_secret_text_removes_unlabeled_database_urls_only() -> None:
+    text = redact_secret_text(
+        "connection failed at postgresql://dbuser:db-password@db.example.test/app "
+        "while requesting https://status.example.test/health"
+    )
+
+    assert "postgresql://" not in text
+    assert "dbuser" not in text
+    assert "db-password" not in text
+    assert "db.example.test" not in text
+    assert "https://status.example.test/health" in text
