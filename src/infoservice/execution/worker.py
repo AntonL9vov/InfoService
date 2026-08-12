@@ -11,6 +11,7 @@ from src.infoservice.db.session import create_session_factory
 from src.infoservice.db.heartbeats import touch_heartbeat
 from src.infoservice.delivery.telegram import TelegramDelivery, TelegramReportRenderer
 from src.infoservice.execution.horizon import HorizonReportExecutor
+from src.infoservice.execution.notifications import FailureNotificationService, SqlFailureNotificationStore
 from src.infoservice.security.credentials import CredentialCipher
 from src.infoservice.settings import Settings
 
@@ -21,11 +22,20 @@ __all__ = ("ExecutionContext", "ExecutionService", "run_worker")
 
 async def run_worker(settings: Settings, bot: Bot, stop_event: asyncio.Event) -> None:
     factory = create_session_factory(settings.database_url)
+    worker_id = f"worker-{uuid.uuid4().hex[:12]}"
+    delivery = TelegramDelivery(bot)
+    renderer = TelegramReportRenderer()
     service = ExecutionService(
         store=SqlExecutionStore(factory), executor=HorizonReportExecutor(settings),
-        delivery=TelegramDelivery(bot), renderer=TelegramReportRenderer(),
-        cipher=CredentialCipher(settings.app_encryption_key.get_secret_value()), worker_id=f"worker-{uuid.uuid4().hex[:12]}",
+        delivery=delivery, renderer=renderer,
+        cipher=CredentialCipher(settings.app_encryption_key.get_secret_value()), worker_id=worker_id,
         semaphore=asyncio.Semaphore(settings.worker_concurrency),
+    )
+    notifications = FailureNotificationService(
+        store=SqlFailureNotificationStore(factory),
+        delivery=delivery,
+        renderer=renderer,
+        worker_id=worker_id,
     )
     active: set[asyncio.Task[None]] = set()
 
@@ -45,9 +55,19 @@ async def run_worker(settings: Settings, bot: Bot, stop_event: asyncio.Event) ->
             except TimeoutError:
                 pass
 
+    async def notify() -> None:
+        while not stop_event.is_set():
+            if not await notifications.run_once():
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=1)
+                except TimeoutError:
+                    pass
+
     for _ in range(settings.worker_concurrency):
         task = asyncio.create_task(consume())
         active.add(task)
+    notification_task = asyncio.create_task(notify())
+    active.add(notification_task)
     heartbeat_task = asyncio.create_task(heartbeat())
     try:
         await stop_event.wait()

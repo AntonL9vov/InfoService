@@ -8,9 +8,9 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Awaitable, Callable, Protocol
 
-from sqlalchemy import delete
+from sqlalchemy import delete, exists, select
 
-from src.infoservice.db.models import ReportRun
+from src.infoservice.db.models import FailureNotification, FailureNotificationStatus, ReportRun
 from src.infoservice.db.heartbeats import touch_heartbeat
 from src.infoservice.db.session import create_session_factory
 from src.infoservice.settings import Settings
@@ -18,6 +18,42 @@ from src.infoservice.settings import Settings
 from .repository import RunRepository, SchedulerRepository
 
 logger = logging.getLogger(__name__)
+
+
+async def delete_expired_runs(session_factory: object, cutoff: datetime) -> None:
+    """Retain old runs while a durable failure notification is still unsent."""
+    async with session_factory.begin() as session:
+        expired_run_ids = select(ReportRun.id).where(
+            ReportRun.finished_at.is_not(None),
+            ReportRun.finished_at < cutoff,
+        )
+        await session.execute(
+            delete(FailureNotification).where(
+                FailureNotification.status == FailureNotificationStatus.SENT,
+                FailureNotification.report_run_id.in_(expired_run_ids),
+            )
+        )
+        unsent_notification = exists(
+            select(FailureNotification.id).where(
+                FailureNotification.report_run_id == ReportRun.id,
+                FailureNotification.status != FailureNotificationStatus.SENT,
+            )
+        )
+        await session.execute(
+            delete(ReportRun).where(
+                ReportRun.finished_at.is_not(None),
+                ReportRun.finished_at < cutoff,
+                ~unsent_notification,
+            )
+        )
+        await session.execute(
+            delete(FailureNotification).where(
+                FailureNotification.status == FailureNotificationStatus.SENT,
+                FailureNotification.report_run_id.is_(None),
+                FailureNotification.sent_at.is_not(None),
+                FailureNotification.sent_at < cutoff,
+            )
+        )
 
 
 class SchedulerOperations(Protocol):
@@ -77,8 +113,7 @@ async def run_scheduler(settings: Settings, stop_event: asyncio.Event) -> None:
 
     async def retention() -> None:
         cutoff = datetime.now(timezone.utc) - timedelta(days=settings.run_retention_days)
-        async with factory.begin() as session:
-            await session.execute(delete(ReportRun).where(ReportRun.finished_at.is_not(None), ReportRun.finished_at < cutoff))
+        await delete_expired_runs(factory, cutoff)
 
     service = SchedulerService(
         repository=SimpleNamespace(enqueue_due=scheduler.enqueue_due, recover_stale=runs.recover_stale),

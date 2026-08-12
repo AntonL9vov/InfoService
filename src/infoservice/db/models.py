@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Enum as SqlEnum
@@ -61,6 +61,12 @@ class SourceRunStatus(StringEnum):
     FAILED = "failed"
 
 
+class FailureNotificationStatus(StringEnum):
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+
+
 class TimestampMixin:
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -85,8 +91,8 @@ class User(TimestampMixin, Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    telegram_user_id: Mapped[int] = mapped_column(nullable=False)
-    chat_id: Mapped[int] = mapped_column(nullable=False)
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     language: Mapped[str] = mapped_column(String(16), default="en", server_default="en")
     timezone: Mapped[str] = mapped_column(String(64), nullable=False)
 
@@ -162,6 +168,7 @@ class ReportRun(TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("report_id", "scheduled_for", name="uq_report_runs_schedule"),
         Index("ix_report_runs_status_created_at", "status", "created_at"),
+        Index("ix_report_runs_status_heartbeat_at", "status", "heartbeat_at"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -171,6 +178,7 @@ class ReportRun(TimestampMixin, Base):
     status: Mapped[RunStatus] = mapped_column(string_enum_type(RunStatus, "run_status"), default=RunStatus.QUEUED, server_default="queued", nullable=False)
     worker_id: Mapped[str | None] = mapped_column(String(255))
     attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    stale_recovery_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -181,6 +189,56 @@ class ReportRun(TimestampMixin, Base):
 
     report: Mapped[Report] = relationship(back_populates="runs")
     source_results: Mapped[list[SourceRunResult]] = relationship(back_populates="report_run", cascade="all, delete-orphan", passive_deletes=True)
+    failure_notification: Mapped[FailureNotification | None] = relationship(
+        back_populates="report_run",
+        passive_deletes="all",
+        uselist=False,
+    )
+
+
+class FailureNotification(TimestampMixin, Base):
+    """Durable, retryable Telegram notification intent for one failed run."""
+
+    __tablename__ = "failure_notifications"
+    __table_args__ = (
+        UniqueConstraint("report_run_id", name="uq_failure_notifications_report_run_id"),
+        Index(
+            "ix_failure_notifications_claim",
+            "status",
+            "available_at",
+            "claimed_at",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    report_run_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("report_runs.id", ondelete="SET NULL"),
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    report_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    timezone_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    error_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[FailureNotificationStatus] = mapped_column(
+        string_enum_type(FailureNotificationStatus, "failure_notification_status"),
+        default=FailureNotificationStatus.PENDING,
+        server_default="pending",
+        nullable=False,
+    )
+    worker_id: Mapped[str | None] = mapped_column(String(255))
+    claim_token: Mapped[UUID | None] = mapped_column()
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    report_run: Mapped[ReportRun | None] = relationship(back_populates="failure_notification")
 
 
 class SourceRunResult(TimestampMixin, Base):

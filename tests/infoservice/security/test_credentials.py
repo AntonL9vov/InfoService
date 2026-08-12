@@ -114,3 +114,134 @@ def test_redact_secret_text_removes_unlabeled_database_urls_only() -> None:
     assert "db-password" not in text
     assert "db.example.test" not in text
     assert "https://status.example.test/health" in text
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "forbidden"),
+    (
+        (
+            '{"password":"hunter2","access_token":"plain token"}',
+            ("hunter2", "plain token"),
+        ),
+        (
+            "{'client_secret': 'client secret with spaces', 'GITHUB_TOKEN': 'github-value'}",
+            ("client secret with spaces", "github-value"),
+        ),
+        (
+            'password="hunter two" POSTGRES_PASSWORD=postgres-value',
+            ("hunter two", "postgres-value"),
+        ),
+        (
+            '{"accessToken":"access value","clientSecret":"client value",'
+            '"githubToken":"github value","postgresPassword":"postgres value"}',
+            ("access value", "client value", "github value", "postgres value"),
+        ),
+        (
+            "Authorization: Basic dXNlcjpwYXNz",
+            ("Basic", "dXNlcjpwYXNz"),
+        ),
+        (
+            'Authorization: Digest username="user", realm="private", response="secret"',
+            ("Digest", "user", "private", "secret"),
+        ),
+        (
+            "{'auth.token': 'token with spaces', 'db.password': 'password with spaces'}",
+            ("token with spaces", "password with spaces"),
+        ),
+        (
+            "X-API-Key: api key with spaces",
+            ("api key with spaces", "key with spaces"),
+        ),
+    ),
+)
+def test_redact_secret_text_removes_quoted_and_prefixed_credentials(
+    diagnostic: str,
+    forbidden: tuple[str, ...],
+) -> None:
+    redacted = redact_secret_text(diagnostic)
+
+    assert "[REDACTED]" in redacted
+    for secret in forbidden:
+        assert secret not in redacted
+
+
+@pytest.mark.parametrize(
+    "database_url",
+    (
+        "postgresql://dbuser:dbpass@[2001:db8::1]:5432/private_db?sslmode=require",
+        "postgresql://dbuser:dbpass@db-a.example:5432,db-b.example:5432/private_db",
+        "postgresql://dbuser:pa,ss@db.example/private_db",
+        "postgresql://dbuser:pa;ss@db.example/private_db",
+    ),
+)
+def test_redact_secret_text_removes_complete_complex_database_urls(database_url: str) -> None:
+    diagnostic = f"connection failed at {database_url} before retry"
+
+    redacted = redact_secret_text(diagnostic)
+
+    assert redacted == "connection failed at [REDACTED] before retry"
+    assert database_url not in redacted
+
+
+def test_redact_secret_text_is_idempotent_for_named_database_url() -> None:
+    diagnostic = "DATABASE_URL=postgresql://dbuser:dbpass@db.example/private_db"
+
+    once = redact_secret_text(diagnostic)
+
+    assert once == "DATABASE_URL=[REDACTED]"
+    assert redact_secret_text(once) == once
+
+
+def test_redact_secret_text_removes_complete_environment_dump_with_delimiter_text() -> None:
+    diagnostic = (
+        "provider failed environ({'PATH': '/tmp})', "
+        "'HOME': '/private/home', 'LANG': 'C'}) after dump"
+    )
+
+    redacted = redact_secret_text(diagnostic)
+
+    assert redacted == "provider failed [REDACTED] after dump"
+    assert "/private/home" not in redacted
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "forbidden"),
+    (
+        (
+            "HTTP_AUTHORIZATION=Basic dXNlcjpwYXNz",
+            ("Basic", "dXNlcjpwYXNz"),
+        ),
+        (
+            "HTTP_X_API_KEY=api key with spaces",
+            ("api key with spaces", "key with spaces"),
+        ),
+        (
+            "request failed with ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+            ("ghp_abcdefghijklmnopqrstuvwxyz1234567890",),
+        ),
+        (
+            "request failed with github_pat_11AA0_example_token_value_1234567890",
+            ("github_pat_11AA0_example_token_value_1234567890",),
+        ),
+        (
+            "{b'access_token': b'plain token with spaces', "
+            "b'client_secret': b'client secret'}",
+            ("plain token with spaces", "client secret"),
+        ),
+    ),
+)
+def test_redact_secret_text_handles_prefixed_headers_tokens_and_bytes_literals(
+    diagnostic: str,
+    forbidden: tuple[str, ...],
+) -> None:
+    redacted = redact_secret_text(diagnostic)
+
+    assert "[REDACTED]" in redacted
+    for secret in forbidden:
+        assert secret not in redacted
+
+
+def test_redact_secret_text_is_idempotent_for_redacted_authorization_header() -> None:
+    diagnostic = "Authorization: [REDACTED]"
+
+    assert redact_secret_text(diagnostic) == diagnostic

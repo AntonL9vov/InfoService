@@ -1,10 +1,17 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.infoservice.db.models import (
+    FailureNotification,
+    FailureNotificationStatus,
+    Report,
+    ReportRun,
+)
 
 
 pytestmark = pytest.mark.asyncio
@@ -104,6 +111,43 @@ async def test_delete_report_returns_204_then_owned_get_is_404(api_client):
     assert deleted.status_code == 204
     assert deleted.content == b""
     assert fetched.status_code == 404
+
+
+async def test_delete_report_preserves_committed_unsent_failure_notification(
+    api_client,
+    session: AsyncSession,
+    report: Report,
+):
+    scheduled_for = datetime.now(timezone.utc)
+    run = ReportRun(
+        report=report,
+        trigger="manual",
+        scheduled_for=scheduled_for,
+        status="failed",
+        finished_at=scheduled_for,
+    )
+    notification = FailureNotification(
+        report_run=run,
+        chat_id=1001,
+        report_name=report.name,
+        scheduled_for=scheduled_for,
+        timezone_name="Europe/Moscow",
+        error_summary="provider unavailable",
+        status=FailureNotificationStatus.PENDING,
+        available_at=scheduled_for,
+    )
+    session.add(notification)
+    await session.commit()
+    notification_id = notification.id
+
+    response = await api_client.delete(f"/api/v1/reports/{report.id}")
+
+    assert response.status_code == 204
+    session.expire_all()
+    preserved = await session.get(FailureNotification, notification_id)
+    assert preserved is not None
+    assert preserved.report_run_id is None
+    assert preserved.status == FailureNotificationStatus.PENDING
 
 
 async def test_second_user_get_patch_delete_returns_same_404(second_user_client, report):

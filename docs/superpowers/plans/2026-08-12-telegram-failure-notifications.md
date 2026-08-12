@@ -2,20 +2,28 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Deliver one detailed, secret-safe Telegram notification to the report owner for every failed scheduled run.
+**Goal:** Durably stage one detailed, secret-safe Telegram notification intent for every failed scheduled run and deliver it with at-least-once semantics.
 
-**Architecture:** Extend `TelegramReportRenderer` with a dedicated failure renderer that returns the existing `RenderedReport` delivery contract. `ExecutionService` will sanitize the final exception or aggregate source failure, durably finalize the run, and then deliver exactly one rendered notification without retrying the report when Telegram delivery fails.
+**Architecture:** Extend `TelegramReportRenderer` with a dedicated failure renderer that returns the existing `RenderedReport` delivery contract. `ExecutionService` sanitizes the final exception or aggregate source failure and transactionally commits both the terminal run state and one stable outbox intent. A separate lease-and-claim-token-fenced consumer delivers and durably marks the intent sent without retrying report execution.
 
 **Tech Stack:** Python 3.11+, asyncio, aiogram HTML formatting, cryptography/Fernet, pytest, unittest.mock.
 
 ## Global Constraints
 
-- Notify once for every failed run and never disable the report automatically.
+- Create one durable intent for every failed run and never disable the report automatically.
 - Include the report name, scheduled time in the report timezone, exception type, and technical message.
 - Add an actionable DeepSeek credential hint for `InvalidToken`.
 - Replace API keys, tokens, passwords, and actual runtime credentials with `[REDACTED]`.
 - Never send traceback text, environment variables, `TELEGRAM_BOT_TOKEN`, `APP_ENCRYPTION_KEY`, or `DATABASE_URL`.
 - A notification delivery failure must not alter the durable failed status or create another report run.
+
+> **Final-review durability amendment:** Telegram has no external idempotency
+> key. Delivery is therefore at-least-once: a lost Telegram response or a crash
+> after Telegram accepts the message but before `sent` commits can produce a
+> duplicate. The stable outbox identity and durable `sent` state prevent normal
+> re-delivery, while recoverable retries prevent a committed failure from being
+> silently missed. This amendment supersedes later historical checklist wording
+> that says “exactly one” external send.
 
 ---
 

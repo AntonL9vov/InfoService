@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from src.infoservice.delivery.telegram import DeliveryResult, RenderedReport, TelegramReportRenderer
+from src.infoservice.delivery.telegram import DeliveryResult, TelegramReportRenderer
 from src.infoservice.execution.contracts import ReportExecutionResult
 from src.infoservice.execution.worker import ExecutionContext, ExecutionService
 from src.infoservice.scheduling.repository import ClaimedRun
@@ -18,7 +18,7 @@ class MemoryRunStore:
     def __init__(self, context: ExecutionContext) -> None:
         self.context = context
         self.claimed = False
-        self.succeeded: list[tuple[ExecutionContext, ReportExecutionResult, str]] = []
+        self.succeeded: list[tuple[ExecutionContext, ReportExecutionResult, str, str | None]] = []
         self.failed: list[tuple[ExecutionContext, str]] = []
         self.attempts = 0
         self.finalize = True
@@ -40,8 +40,8 @@ class MemoryRunStore:
         self.heartbeats += 1
         return True
 
-    async def record_success(self, context, result, status):
-        self.succeeded.append((context, result, status))
+    async def record_success(self, context, result, status, *, safe_failure_summary=None):
+        self.succeeded.append((context, result, status, safe_failure_summary))
         return self.finalize
 
     async def record_failure(self, context, summary):
@@ -134,7 +134,7 @@ async def test_worker_uses_persisted_credential_model_for_execution_request():
 
 
 @pytest.mark.asyncio
-async def test_worker_sends_safe_notice_when_every_source_failed():
+async def test_worker_stages_safe_notice_when_every_source_failed():
     context = _context()
     store = MemoryRunStore(context)
     result = ReportExecutionResult(
@@ -151,15 +151,14 @@ async def test_worker_sends_safe_notice_when_every_source_failed():
 
     await worker.run_once()
 
-    rendered = delivery.send.await_args.args[1]
     assert store.succeeded[0][2] == "failed"
-    assert isinstance(rendered, RenderedReport)
-    assert "sk-private-key" not in rendered.messages[0]
-    assert "RSS Feeds" in rendered.messages[0]
+    assert "sk-private-key" not in store.succeeded[0][3]
+    assert "RSS Feeds" in store.succeeded[0][3]
+    delivery.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_worker_delivers_one_detailed_safe_failure_notice() -> None:
+async def test_worker_stages_one_detailed_safe_failure_notice() -> None:
     context = _context()
     store = MemoryRunStore(context)
     runtime_key = "nonstandard-runtime-secret"
@@ -180,22 +179,21 @@ async def test_worker_delivers_one_detailed_safe_failure_notice() -> None:
     await worker.run_once()
 
     assert len(store.failed) == 1
-    delivery.send.assert_awaited_once()
-    rendered = delivery.send.await_args.args[1]
-    assert isinstance(rendered, RenderedReport)
-    message = rendered.messages[0]
-    assert "ValueError" in message
-    assert "Morning" in message
-    assert runtime_key not in message
-    assert "hunter2" not in message
+    delivery.send.assert_not_awaited()
+    summary = store.failed[0][1]
+    assert "ValueError" in summary
+    assert runtime_key not in summary
+    assert "hunter2" not in summary
 
 
 @pytest.mark.asyncio
-async def test_worker_never_persists_or_delivers_diagnostic_secret_dumps() -> None:
+async def test_worker_never_persists_or_logs_diagnostic_secret_dumps(caplog) -> None:
     context = _context()
     store = MemoryRunStore(context)
     error_text = (
         "provider unavailable TELEGRAM_BOT_TOKEN=telegram-test-token "
+        '{"access_token":"plain token", "client_secret":"client secret"} '
+        "POSTGRES_PASSWORD=postgres-value "
         "DATABASE_URL=postgresql://dbuser:db-password@db.example.test/app\n"
         "Traceback (most recent call last):\n"
         '  File "/tmp/service.py", line 1'
@@ -214,9 +212,12 @@ async def test_worker_never_persists_or_delivers_diagnostic_secret_dumps() -> No
     await worker.run_once()
 
     persisted = store.failed[0][1]
-    delivered = delivery.send.await_args.args[1].messages[0]
+    logged = next(record.error for record in caplog.records if record.msg == "report_run_failed")
     for forbidden in (
         "telegram-test-token",
+        "plain token",
+        "client secret",
+        "postgres-value",
         "postgresql://",
         "db-password",
         "db.example.test",
@@ -224,11 +225,12 @@ async def test_worker_never_persists_or_delivers_diagnostic_secret_dumps() -> No
         "service.py",
     ):
         assert forbidden not in persisted
-        assert forbidden not in delivered
+        assert forbidden not in logged
+    delivery.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_lost_failure_claim_is_not_delivered():
+async def test_lost_failure_claim_stages_no_notification():
     context = _context()
     store = MemoryRunStore(context)
     store.finalize = False
@@ -249,7 +251,7 @@ async def test_lost_failure_claim_is_not_delivered():
 
 
 @pytest.mark.asyncio
-async def test_failure_delivery_error_does_not_change_persisted_failure() -> None:
+async def test_failure_staging_does_not_call_telegram_inline() -> None:
     context = _context()
     store = MemoryRunStore(context)
     worker = ExecutionService(
@@ -265,6 +267,7 @@ async def test_failure_delivery_error_does_not_change_persisted_failure() -> Non
     await worker.run_once()
 
     assert len(store.failed) == 1
+    worker.delivery.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -319,7 +322,7 @@ async def test_invalid_key_fails_without_retry_and_is_redacted():
     assert store.attempts == 1
     assert len(store.failed) == 1
     assert "sk-secret-key" not in store.failed[0][1]
-    assert "sk-secret-key" not in delivery.send.await_args.args[1].messages[0]
+    delivery.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio

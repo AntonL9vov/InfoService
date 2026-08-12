@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from src.infoservice.db.models import Report, ReportRun, RunStatus, User
+from src.infoservice.db.models import FailureNotification, Report, ReportRun, RunStatus, User
 from src.infoservice.db.repositories.manual_runs import ManualRunRepository, ManualRunResult
 from src.infoservice.scheduling.repository import RunRepository, SchedulerRepository
 
@@ -101,18 +101,31 @@ async def test_recover_stale_requeues_once_then_fails_safely(session_factory, qu
         run = await session.get(ReportRun, run_id)
         assert run is not None
         assert run.status == RunStatus.QUEUED
-        assert run.attempt_count == 1
+        assert run.attempt_count == 0
+        assert run.stale_recovery_count == 1
+        assert await session.scalar(
+            select(FailureNotification).where(FailureNotification.report_run_id == run_id)
+        ) is None
         run.status = RunStatus.RUNNING
         run.started_at = now - timedelta(hours=2)
-        run.attempt_count = 1
+        run.stale_recovery_count = 1
         await session.commit()
 
     assert await repository.recover_stale(now, timedelta(minutes=30)) == 1
     async with session_factory() as session:
         run = await session.get(ReportRun, run_id)
         assert run is not None
+        notification = await session.scalar(
+            select(FailureNotification).where(FailureNotification.report_run_id == run_id)
+        )
     assert run.status == RunStatus.FAILED
-    assert run.attempt_count == 2
+    assert run.attempt_count == 0
+    assert run.stale_recovery_count == 2
+    assert notification is not None
+    assert notification.chat_id == 8802
+    assert notification.report_name == "Claim report"
+    assert notification.scheduled_for == run.scheduled_for
+    assert notification.error_summary == "Run abandoned after stale worker recovery"
 
 
 @pytest.mark.asyncio
@@ -134,3 +147,26 @@ async def test_recover_stale_keeps_long_running_run_with_recent_heartbeat(sessio
         assert run is not None
         assert run.status == RunStatus.RUNNING
         assert run.worker_id == "worker-still-running"
+
+
+@pytest.mark.asyncio
+async def test_stale_claim_cannot_heartbeat_same_worker_reclaim(session_factory, queued_runs):
+    repository = RunRepository(session_factory)
+    first_started = utcnow()
+    first = await repository.claim_next("worker-a", first_started)
+    assert first is not None
+    async with session_factory.begin() as session:
+        run = await session.get(ReportRun, first.id)
+        assert run is not None
+        run.started_at = first_started - timedelta(hours=2)
+        run.heartbeat_at = first_started - timedelta(hours=2)
+
+    recovery_time = first_started + timedelta(minutes=1)
+    assert await repository.recover_stale(recovery_time, timedelta(minutes=30)) == 1
+    second = await repository.claim_next("worker-a", recovery_time)
+    assert second is not None
+    assert second.id == first.id
+    assert second.started_at != first.started_at
+
+    assert await repository.touch_claim(first, recovery_time + timedelta(minutes=1)) is False
+    assert await repository.touch_claim(second, recovery_time + timedelta(minutes=1)) is True

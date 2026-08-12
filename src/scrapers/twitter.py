@@ -11,6 +11,7 @@ from dateutil.parser import isoparse
 import httpx
 
 from .base import BaseScraper
+from ..infoservice.security.credentials import redact_secret_text
 from ..models import ContentItem, SourceType, TwitterConfig
 
 logger = logging.getLogger(__name__)
@@ -84,7 +85,10 @@ class TwitterScraper(BaseScraper):
             logger.debug(f"Started Apify run {run_id}, dataset {dataset_id}")
             return run_id, dataset_id
         except Exception as exc:
-            logger.error(f"Failed to start Apify run: {exc}")
+            logger.error(
+                "Failed to start Apify run: %s",
+                redact_secret_text(exc, secrets=(token,)),
+            )
             return None, None
 
     async def _wait_for_run(self, token: str, run_id: str) -> bool:
@@ -101,7 +105,11 @@ class TwitterScraper(BaseScraper):
                     logger.error(f"Apify run {run_id} ended with status: {status}")
                     return False
             except Exception as exc:
-                logger.warning(f"Error polling Apify run {run_id}: {exc}")
+                logger.warning(
+                    "Error polling Apify run %s: %s",
+                    run_id,
+                    redact_secret_text(exc, secrets=(token,)),
+                )
             await asyncio.sleep(_POLL_INTERVAL)
             elapsed += _POLL_INTERVAL
         logger.warning(f"Apify run {run_id} timed out after {_MAX_WAIT}s.")
@@ -114,7 +122,11 @@ class TwitterScraper(BaseScraper):
             resp.raise_for_status()
             return resp.json()
         except Exception as exc:
-            logger.error(f"Failed to fetch Apify dataset {dataset_id}: {exc}")
+            logger.error(
+                "Failed to fetch Apify dataset %s: %s",
+                dataset_id,
+                redact_secret_text(exc, secrets=(token,)),
+            )
             return []
 
     async def fetch_replies_for_item(self, item: ContentItem) -> List[str]:
@@ -150,7 +162,11 @@ class TwitterScraper(BaseScraper):
             run_id = data["id"]
             dataset_id = data["defaultDatasetId"]
         except Exception as exc:
-            logger.warning(f"Failed to start replies run for {item.id}: {exc}")
+            logger.warning(
+                "Failed to start replies run for %s: %s",
+                item.id,
+                redact_secret_text(exc, secrets=(token,)),
+            )
             return []
 
         if not await self._wait_for_run(token, run_id):

@@ -16,6 +16,7 @@ from sqlalchemy.orm import joinedload
 
 from src.infoservice.db.models import LLMCredential, Report, ReportRun, RunStatus, SourceRunResult, SourceRunStatus
 from src.infoservice.execution.contracts import ReportExecutionRequest, ReportExecutionResult
+from src.infoservice.execution.notifications import add_failure_notification_intent
 from src.infoservice.security.credentials import CredentialCipher, redact_secret_text
 from src.infoservice.scheduling.repository import ClaimedRun, RunRepository
 
@@ -44,7 +45,14 @@ class ExecutionStore(Protocol):
     async def load(self, claim: ClaimedRun) -> ExecutionContext: ...
     async def touch_claim(self, context: ExecutionContext) -> bool: ...
     async def record_attempt(self, context: ExecutionContext) -> None: ...
-    async def record_success(self, context: ExecutionContext, result: ReportExecutionResult, status: str) -> bool: ...
+    async def record_success(
+        self,
+        context: ExecutionContext,
+        result: ReportExecutionResult,
+        status: str,
+        *,
+        safe_failure_summary: str | None = None,
+    ) -> bool: ...
     async def record_failure(self, context: ExecutionContext, summary: str) -> bool: ...
 
 
@@ -80,17 +88,42 @@ class SqlExecutionStore:
 
     async def record_attempt(self, context: ExecutionContext) -> None:
         async with self._factory.begin() as session:
-            run = await session.get(ReportRun, context.claim.id)
-            if run is not None:
-                run.attempt_count += 1
+            await session.execute(
+                update(ReportRun)
+                .where(
+                    ReportRun.id == context.claim.id,
+                    ReportRun.status == RunStatus.RUNNING,
+                    ReportRun.worker_id == context.claim.worker_id,
+                    ReportRun.started_at == context.claim.started_at,
+                )
+                .values(attempt_count=ReportRun.attempt_count + 1)
+            )
 
-    async def record_success(self, context: ExecutionContext, result: ReportExecutionResult, status: str) -> bool:
+    async def record_success(
+        self,
+        context: ExecutionContext,
+        result: ReportExecutionResult,
+        status: str,
+        *,
+        safe_failure_summary: str | None = None,
+    ) -> bool:
         async with self._factory.begin() as session:
+            run_status = RunStatus(status)
+            if run_status == RunStatus.FAILED and safe_failure_summary is None:
+                raise ValueError("safe_failure_summary is required for a failed result")
+            safe_summary = _safe_error(safe_failure_summary) if safe_failure_summary is not None else None
             finalized = await session.execute(
                 update(ReportRun)
-                .where(ReportRun.id == context.claim.id, ReportRun.status == RunStatus.RUNNING, ReportRun.worker_id == context.claim.worker_id)
-                .values(status=RunStatus(status), finished_at=datetime.now(timezone.utc), items_seen=result.all_items_count,
-                        items_selected=len(result.items), result_markdown=result.markdown)
+                .where(
+                    ReportRun.id == context.claim.id,
+                    ReportRun.status == RunStatus.RUNNING,
+                    ReportRun.worker_id == context.claim.worker_id,
+                    ReportRun.started_at == context.claim.started_at,
+                )
+                .values(status=run_status, finished_at=datetime.now(timezone.utc), items_seen=result.all_items_count,
+                        items_selected=len(result.items),
+                        result_markdown=None if run_status == RunStatus.FAILED else result.markdown,
+                        error_summary=safe_summary)
             )
             if finalized.rowcount != 1:
                 return False
@@ -103,16 +136,43 @@ class SqlExecutionStore:
                     items_found=outcome.items_found,
                     error_summary=outcome.error_summary,
                 ))
+            if run_status == RunStatus.FAILED:
+                assert safe_summary is not None
+                add_failure_notification_intent(
+                    session,
+                    report_run_id=run.id,
+                    chat_id=context.chat_id,
+                    report_name=context.report.name,
+                    scheduled_for=context.claim.scheduled_for,
+                    timezone_name=context.report.timezone or "UTC",
+                    error_summary=safe_summary,
+                )
             return True
 
     async def record_failure(self, context: ExecutionContext, summary: str) -> bool:
         async with self._factory.begin() as session:
             finalized = await session.execute(
                 update(ReportRun)
-                .where(ReportRun.id == context.claim.id, ReportRun.status == RunStatus.RUNNING, ReportRun.worker_id == context.claim.worker_id)
+                .where(
+                    ReportRun.id == context.claim.id,
+                    ReportRun.status == RunStatus.RUNNING,
+                    ReportRun.worker_id == context.claim.worker_id,
+                    ReportRun.started_at == context.claim.started_at,
+                )
                 .values(status=RunStatus.FAILED, finished_at=datetime.now(timezone.utc), error_summary=_safe_error(summary))
             )
-            return finalized.rowcount == 1
+            if finalized.rowcount != 1:
+                return False
+            add_failure_notification_intent(
+                session,
+                report_run_id=context.claim.id,
+                chat_id=context.chat_id,
+                report_name=context.report.name,
+                scheduled_for=context.claim.scheduled_for,
+                timezone_name=context.report.timezone or "UTC",
+                error_summary=_safe_error(summary),
+            )
+            return True
 
 
 class ExecutionService:
@@ -142,34 +202,31 @@ class ExecutionService:
                 result = await self._execute_with_retries(context, plaintext)
                 result = _with_sanitized_source_errors(result, runtime_secret=plaintext)
                 status = _result_status(result.fetch_report)
-                finalized = await self.store.record_success(context, result, status)
+                safe_summary = _aggregate_failure_summary(result.fetch_report) if status == "failed" else None
+                finalized = await self.store.record_success(
+                    context,
+                    result,
+                    status,
+                    safe_failure_summary=safe_summary,
+                )
                 if finalized is False:
                     logger.info("report_run_lost_claim", extra={"run_id": str(claim.id), "report_id": str(claim.report_id)})
                     return True
-                try:
-                    if status == "failed":
-                        safe_summary = _aggregate_failure_summary(result.fetch_report)
-                        rendered = self.renderer.render_failure(
-                            context.report.name,
-                            context.claim.scheduled_for,
-                            context.report.timezone or "UTC",
-                            safe_summary,
-                        )
-                    else:
-                        safe_summary = None
+                if status == "failed":
+                    delivery_status = "pending"
+                else:
+                    try:
                         rendered = self.renderer.render(
                             _with_presentation_context(result, context.report, status), context.report.name
                         )
-                    delivery = await self.delivery.send(context.chat_id, rendered)
-                    delivery_status = getattr(delivery, "status", "unknown")
-                    if status == "failed" and delivery_status != "sent":
-                        logger.warning("report_failure_notification_failed", extra={"run_id": str(claim.id)})
-                except Exception:
-                    delivery_status = "failed"
-                    logger.warning(
-                        "report_failure_notification_failed" if status == "failed" else "report_delivery_failed",
-                        extra={"run_id": str(claim.id), "report_id": str(claim.report_id)},
-                    )
+                        delivery = await self.delivery.send(context.chat_id, rendered)
+                        delivery_status = getattr(delivery, "status", "unknown")
+                    except Exception:
+                        delivery_status = "failed"
+                        logger.warning(
+                            "report_delivery_failed",
+                            extra={"run_id": str(claim.id), "report_id": str(claim.report_id)},
+                        )
                 log_extra = {
                     "run_id": str(claim.id),
                     "report_id": str(claim.report_id),
@@ -185,20 +242,7 @@ class ExecutionService:
             except Exception as error:
                 if context is not None:
                     safe_summary = _failure_summary(error, runtime_secret=plaintext)
-                    finalized = await self.store.record_failure(context, safe_summary)
-                    if finalized is not False:
-                        try:
-                            rendered = self.renderer.render_failure(
-                                context.report.name,
-                                context.claim.scheduled_for,
-                                context.report.timezone or "UTC",
-                                safe_summary,
-                            )
-                            delivery_result = await self.delivery.send(context.chat_id, rendered)
-                            if getattr(delivery_result, "status", "failed") != "sent":
-                                logger.warning("report_failure_notification_failed", extra={"run_id": str(claim.id)})
-                        except Exception:
-                            logger.warning("report_failure_notification_failed", extra={"run_id": str(claim.id)})
+                    await self.store.record_failure(context, safe_summary)
                     logger.warning(
                         "report_run_failed",
                         extra={"run_id": str(claim.id), "report_id": str(claim.report_id), "error": safe_summary},

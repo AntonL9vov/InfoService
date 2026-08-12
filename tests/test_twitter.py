@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import logging
 
 import httpx
 
@@ -218,6 +219,45 @@ def test_start_run_http_error_returns_empty(monkeypatch):
     assert result == []
 
 
+def test_apify_http_errors_never_log_the_runtime_token(monkeypatch, caplog):
+    token = "apify_api_secret-token-value"
+    monkeypatch.setenv("APIFY_TOKEN", token)
+    monkeypatch.setattr("src.scrapers.twitter._POLL_INTERVAL", 0.001)
+    monkeypatch.setattr("src.scrapers.twitter._MAX_WAIT", 0.001)
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(500, request=request))
+    client = httpx.AsyncClient(transport=transport)
+    scraper = TwitterScraper(
+        _make_config(fetch_reply_text=True, max_replies_per_tweet=1), client
+    )
+
+    from src.models import ContentItem, SourceType
+
+    item = ContentItem(
+        id="twitter:tweet:secret-log-test",
+        source_type=SourceType.TWITTER,
+        title="test",
+        url="https://twitter.com/x/status/secret-log-test",
+        content="body",
+        author="x",
+        published_at=datetime.now(timezone.utc),
+        metadata={"conversation_id": "secret-log-test"},
+    )
+
+    with caplog.at_level(logging.WARNING, logger="src.scrapers.twitter"):
+        asyncio.run(scraper._start_run(token, ["karpathy"]))
+        asyncio.run(scraper._wait_for_run(token, "run-secret-log-test"))
+        asyncio.run(scraper._fetch_dataset(token, "dataset-secret-log-test"))
+        asyncio.run(scraper.fetch_replies_for_item(item))
+    asyncio.run(client.aclose())
+
+    assert "Failed to start Apify run" in caplog.text
+    assert "Error polling Apify run" in caplog.text
+    assert "Failed to fetch Apify dataset" in caplog.text
+    assert "Failed to start replies run" in caplog.text
+    assert token not in caplog.text
+
+
 def test_no_results_item_skipped(monkeypatch):
     monkeypatch.setenv("APIFY_TOKEN", "test_token")
     since = datetime.now(timezone.utc) - timedelta(hours=1)
@@ -415,6 +455,4 @@ def test_fetch_replies_no_conversation_id_returns_empty(monkeypatch):
     result = asyncio.run(scraper.fetch_replies_for_item(item))
     asyncio.run(client.aclose())
     assert result == []
-
-
 

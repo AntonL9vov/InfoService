@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
 from src.infoservice.db.models import Report, ReportRun, RunStatus, RunTrigger, User
+from src.infoservice.execution.notifications import add_failure_notification_intent
 
 from .calculator import ScheduleSpec, next_occurrence
 
@@ -112,6 +113,7 @@ class RunRepository:
                     ReportRun.id == claim.id,
                     ReportRun.status == RunStatus.RUNNING,
                     ReportRun.worker_id == claim.worker_id,
+                    ReportRun.started_at == claim.started_at,
                 )
                 .values(heartbeat_at=now)
             )
@@ -122,18 +124,20 @@ class RunRepository:
         cutoff = now - timeout
         async with self.session_factory.begin() as session:
             statement = (
-                select(ReportRun)
+                select(ReportRun, Report.name, Report.timezone, User.chat_id)
+                .join(Report, ReportRun.report_id == Report.id)
+                .join(User, Report.user_id == User.id)
                 .where(
                     ReportRun.status == RunStatus.RUNNING,
                     func.coalesce(ReportRun.heartbeat_at, ReportRun.started_at) < cutoff,
                 )
                 .order_by(func.coalesce(ReportRun.heartbeat_at, ReportRun.started_at), ReportRun.id)
-                .with_for_update(skip_locked=True)
+                .with_for_update(of=ReportRun, skip_locked=True)
             )
-            runs = (await session.scalars(statement)).all()
-            for run in runs:
-                run.attempt_count += 1
-                if run.attempt_count < 2:
+            rows = (await session.execute(statement)).all()
+            for run, report_name, timezone_name, chat_id in rows:
+                run.stale_recovery_count += 1
+                if run.stale_recovery_count < 2:
                     run.status = RunStatus.QUEUED
                     run.worker_id = None
                     run.started_at = None
@@ -142,7 +146,16 @@ class RunRepository:
                     run.status = RunStatus.FAILED
                     run.finished_at = now
                     run.error_summary = "Run abandoned after stale worker recovery"
-            return len(runs)
+                    add_failure_notification_intent(
+                        session,
+                        report_run_id=run.id,
+                        chat_id=chat_id,
+                        report_name=report_name,
+                        scheduled_for=run.scheduled_for,
+                        timezone_name=timezone_name or "UTC",
+                        error_summary=run.error_summary,
+                    )
+            return len(rows)
 
 
 def _as_utc(value: datetime) -> datetime:
