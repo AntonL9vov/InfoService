@@ -182,6 +182,30 @@ def _materialized_response(
     )
 
 
+def _extract_response_cookies(
+    cookies: httpx.Cookies,
+    response: httpx.Response,
+    *,
+    original_request: httpx.Request,
+) -> None:
+    """Persist cookies against the validated hostname, not the pinned IP."""
+    cookie_response = httpx.Response(
+        response.status_code,
+        headers=response.headers,
+        request=original_request,
+    )
+    cookies.extract_cookies(cookie_response)
+
+
+def _domain_scoped_cookies(cookies: httpx.Cookies) -> httpx.Cookies:
+    """Exclude caller cookies that are valid for every host after an origin change."""
+    scoped = httpx.Cookies()
+    for cookie in cookies.jar:
+        if cookie.domain:
+            scoped.jar.set_cookie(cookie)
+    return scoped
+
+
 class _BoundedGzipDecoder:
     """Incrementally decode gzip without allocating past the caller's budget."""
 
@@ -295,6 +319,7 @@ async def _safe_request_with_deadline(
     current_url = url
     current_kwargs = dict(kwargs)
     allow_client_secrets = True
+    redirect_cookies = httpx.Cookies(client.cookies)
 
     for redirect_count in range(max_redirects + 1):
         vetted_addresses = await _resolve_public_http_url(current_url)
@@ -316,6 +341,17 @@ async def _safe_request_with_deadline(
             )
             if not allow_client_secrets:
                 request.headers.clear()
+            if redirect_count > 0:
+                # HTTPX redirect semantics discard any explicit Cookie header
+                # or per-request cookie overlay and rebuild from the jar after
+                # applying Set-Cookie from the previous response.
+                request.headers.pop("cookie", None)
+                cookies = (
+                    redirect_cookies
+                    if allow_client_secrets
+                    else _domain_scoped_cookies(redirect_cookies)
+                )
+                cookies.set_cookie_header(request)
             # Only advertise an encoding that the bounded decoder can process
             # incrementally. This prevents an optional brotli/zstd decoder from
             # materializing an unbounded expansion inside HTTPX.
@@ -353,6 +389,16 @@ async def _safe_request_with_deadline(
                     if address_index + 1 < len(vetted_addresses):
                         continue
                     raise
+                _extract_response_cookies(
+                    client.cookies,
+                    response,
+                    original_request=original_request,
+                )
+                _extract_response_cookies(
+                    redirect_cookies,
+                    response,
+                    original_request=original_request,
+                )
                 try:
                     if response.status_code not in _REDIRECT_STATUSES:
                         return await _read_bounded_response(

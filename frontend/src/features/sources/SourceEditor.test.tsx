@@ -55,7 +55,7 @@ const twitterDefinition: SourceFormDefinition = {
   label: "Twitter / X",
   stability: "optional",
   fields: [
-    { name: "users", label: "Пользователи", input_type: "string_list", required: true, advanced: false, default: [], constraints: { min_length: 1 }, options: [] },
+    { name: "users", label: "Пользователи", input_type: "string_list", required: true, advanced: false, default: [], constraints: { min_length: 1, max_length: 100, item_max_length: 32 }, options: [] },
     { name: "enabled", label: "Источник включён", input_type: "toggle", required: false, advanced: false, default: true, constraints: {}, options: [] },
     { name: "mode", label: "Режим", input_type: "select", required: false, advanced: true, default: "apify", constraints: {}, options: [{ value: "apify", label: "Apify" }] },
     { name: "fetch_limit", label: "Количество", input_type: "number", required: false, advanced: false, default: 10, constraints: { min: 1, max: 100 }, options: [] },
@@ -177,6 +177,36 @@ describe("SourceEditor", () => {
         enabled: true,
         config: { users: ["alice", "bob"], enabled: true, mode: "apify", fetch_limit: 10 },
       });
+    });
+  });
+
+  it("allows a string_list over 100 characters when it stays within the item-count limit", async () => {
+    const list = [
+      "user_aaaaaaaaaaaaaaaaaaaaaaaaa",
+      "user_bbbbbbbbbbbbbbbbbbbbbbbbb",
+      "user_ccccccccccccccccccccccccc",
+      "user_ddddddddddddddddddddddddd",
+    ];
+    const saved: SourceResponse = {
+      id: "source-twitter",
+      report_id: "report-1",
+      source_type: "twitter",
+      display_name: `@${list[0]}`,
+      enabled: true,
+      config: { users: list, enabled: true, mode: "apify", fetch_limit: 10 },
+    };
+    mockRequest.mockResolvedValueOnce(saved);
+    render(<SourceEditor definition={twitterDefinition} reportId="report-1" onSaved={vi.fn()} />);
+    const users = screen.getByLabelText("Пользователи") as HTMLTextAreaElement;
+
+    expect(list.join(",").length).toBeGreaterThan(100);
+    expect(users.maxLength).toBe(-1);
+    fireEvent.change(users, { target: { value: list.join(",") } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => {
+      const [, init] = mockRequest.mock.calls[0] as [string, RequestInit];
+      expect(JSON.parse(String(init.body)).config.users).toEqual(list);
     });
   });
 

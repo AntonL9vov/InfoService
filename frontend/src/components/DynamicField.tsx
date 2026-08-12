@@ -60,7 +60,6 @@ export function DynamicField({ field, id, value, error, disabled = false, onChan
         <>
           <textarea
             {...shared}
-            maxLength={maxLength}
             rows={3}
             value={textValue}
             onChange={(event) => onChange(event.currentTarget.value)}

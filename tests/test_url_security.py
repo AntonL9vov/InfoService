@@ -183,6 +183,111 @@ def test_public_relative_redirect_is_followed():
     assert [request.url.path for request in requested] == ["/start", "/next"]
 
 
+def test_same_origin_redirect_preserves_response_cookies():
+    requested: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request)
+        if request.url.path == "/start":
+            return httpx.Response(
+                302,
+                headers={
+                    "location": "/authenticated",
+                    "set-cookie": "session=redirect-token; Path=/; HttpOnly",
+                },
+            )
+        return httpx.Response(200, content=b"ok")
+
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/start",
+                    pinned_transport=transport,
+                )
+
+        response = _run(request())
+
+    assert response.content == b"ok"
+    assert requested[1].headers["cookie"] == "session=redirect-token"
+
+
+def test_final_response_updates_the_callers_cookie_jar():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"set-cookie": "session=final-token; Path=/; HttpOnly"},
+            content=b"ok",
+        )
+
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as client:
+                await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/final",
+                    pinned_transport=transport,
+                )
+                return client.cookies.get("session", domain="example.com", path="/")
+
+        cookie = _run(request())
+
+    assert cookie == "final-token"
+
+
+@pytest.mark.parametrize("cookie_source", ["header", "argument"])
+def test_redirect_replaces_an_explicit_stale_cookie(cookie_source):
+    requested: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request)
+        if request.url.path == "/start":
+            return httpx.Response(
+                302,
+                headers={
+                    "location": "/authenticated",
+                    "set-cookie": "session=new; Path=/; HttpOnly",
+                },
+            )
+        return httpx.Response(200, content=b"ok")
+
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            transport = httpx.MockTransport(handler)
+            kwargs = (
+                {"headers": {"Cookie": "session=old"}}
+                if cookie_source == "header"
+                else {"cookies": {"session": "old"}}
+            )
+            async with httpx.AsyncClient(transport=transport) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://example.com/start",
+                    pinned_transport=transport,
+                    **kwargs,
+                )
+
+        response = _run(request())
+
+    assert response.content == b"ok"
+    assert requested[1].headers.get_list("cookie") == ["session=new"]
+
+
 def test_request_connects_to_the_vetted_address_without_second_dns_lookup():
     """Alternating DNS must not redirect the actual socket to a private address."""
     seen: list[httpx.Request] = []
@@ -390,7 +495,13 @@ def test_cross_origin_redirect_gets_a_fresh_connection_and_no_authorization():
 
     async def first(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(302, headers={"location": "https://other.example/final"})
+        return httpx.Response(
+            302,
+            headers={
+                "location": "https://other.example/final",
+                "set-cookie": "origin_session=secret; Path=/; HttpOnly",
+            },
+        )
 
     async def second(request: httpx.Request) -> httpx.Response:
         seen.append(request)
@@ -434,6 +545,83 @@ def test_cross_origin_redirect_gets_a_fresh_connection_and_no_authorization():
         "first.example",
         "other.example",
     ]
+
+
+def test_cross_origin_redirect_does_not_reintroduce_an_unscoped_client_cookie():
+    seen: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.headers["host"] == "first.example":
+            return httpx.Response(302, headers={"location": "https://other.example/final"})
+        return httpx.Response(200, content=b"done")
+
+    transport = httpx.MockTransport(handler)
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            async with httpx.AsyncClient(
+                transport=transport,
+                cookies={"session": "caller-secret"},
+            ) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://first.example/start",
+                    pinned_transport=transport,
+                )
+
+        response = _run(request())
+
+    assert response.content == b"done"
+    assert seen[0].headers["cookie"] == "session=caller-secret"
+    assert "cookie" not in seen[1].headers
+
+
+def test_destination_cookie_survives_a_followup_same_origin_redirect():
+    seen: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        host = request.headers["host"]
+        if host == "first.example":
+            return httpx.Response(302, headers={"location": "https://other.example/login"})
+        if request.url.path == "/login":
+            return httpx.Response(
+                302,
+                headers={
+                    "location": "/home",
+                    "set-cookie": "session=destination; Path=/; HttpOnly",
+                },
+            )
+        return httpx.Response(200, content=b"done")
+
+    transport = httpx.MockTransport(handler)
+    with patch(
+        "src.url_security._resolve_hostname",
+        new=AsyncMock(return_value={"93.184.216.34"}),
+    ):
+        async def request():
+            async with httpx.AsyncClient(
+                transport=transport,
+                headers={"Authorization": "Bearer source-secret"},
+            ) as client:
+                return await safe_request(
+                    client,
+                    "GET",
+                    "https://first.example/start",
+                    pinned_transport=transport,
+                )
+
+        response = _run(request())
+
+    assert response.content == b"done"
+    assert "authorization" in seen[0].headers
+    assert "authorization" not in seen[1].headers
+    assert "cookie" not in seen[1].headers
+    assert seen[2].headers["cookie"] == "session=destination"
 
 
 def test_connection_falls_back_to_another_already_vetted_address():

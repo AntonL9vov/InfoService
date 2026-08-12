@@ -61,6 +61,13 @@ function validationLabel(status: DeepSeekCredentialStatus): string {
   return "Ключ сохранён";
 }
 
+function sameCredentialStatus(left: DeepSeekCredentialStatus, right: DeepSeekCredentialStatus): boolean {
+  return left.present === right.present
+    && left.key_mask === right.key_mask
+    && left.validation_status === right.validation_status
+    && left.last_validated_at === right.last_validated_at;
+}
+
 export function CredentialEditor({
   status,
   onChanged,
@@ -109,6 +116,13 @@ export function CredentialEditor({
 
   useEffect(() => telegram.bindClosingConfirmation(hasDraft), [hasDraft]);
 
+  const adoptSaved = useCallback((projected: DeepSeekCredentialStatus) => {
+    setSafeStatus(projected);
+    clearDraft();
+    setNotice({ kind: "success", text: "Ключ DeepSeek сохранён. Отчёты включены." });
+    onChanged(projected, "saved");
+  }, [clearDraft, onChanged]);
+
   const put = useCallback(async () => {
     const input = inputRef.current;
     if (!input || !input.value || mutationLock.current || suspendedRef.current) return;
@@ -131,14 +145,34 @@ export function CredentialEditor({
         setNotice({ kind: "error", text: "Сервис вернул некорректный статус ключа.", action: "save" });
         return;
       }
-      setSafeStatus(projected);
-      clearDraft();
-      setNotice({ kind: "success", text: "Ключ DeepSeek сохранён. Отчёты включены." });
-      onChanged(projected, "saved");
+      adoptSaved(projected);
     } catch (error) {
       body = "";
       if (!mounted.current || generation.current !== requestGeneration) return;
       if (error instanceof ApiError && error.status === 401) onUnauthorized?.();
+      if (error instanceof ApiError && error.status === 0) {
+        try {
+          const reconciled = await api.request<unknown>("/api/v1/credentials/deepseek");
+          if (!mounted.current || generation.current !== requestGeneration) return;
+          const projected = exactCredentialStatus(reconciled);
+          if (projected?.present) {
+            if (!safeStatus.present || !sameCredentialStatus(projected, safeStatus)) {
+              adoptSaved(projected);
+            } else {
+              setSafeStatus(projected);
+              setNotice({
+                kind: "error",
+                text: "Не удалось подтвердить замену ключа. Проверьте соединение перед повтором.",
+                action: "save",
+              });
+            }
+            return;
+          }
+        } catch (reconcileError) {
+          if (reconcileError instanceof ApiError && reconcileError.status === 401) onUnauthorized?.();
+        }
+      }
+      if (!mounted.current || generation.current !== requestGeneration) return;
       setNotice({ kind: "error", text: putErrorMessage(error), action: "save" });
     } finally {
       body = "";
@@ -146,7 +180,7 @@ export function CredentialEditor({
       if (mounted.current && generation.current === requestGeneration) setBusy(null);
       onBusyChange?.(false);
     }
-  }, [clearDraft, onBusyChange, onChanged, onUnauthorized]);
+  }, [adoptSaved, onBusyChange, onUnauthorized, safeStatus]);
 
   const requestSave = useCallback(() => {
     if (!inputRef.current?.value || mutationLock.current || busy || confirmation || suspendedRef.current) return;

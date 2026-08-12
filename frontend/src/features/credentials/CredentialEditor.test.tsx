@@ -207,6 +207,69 @@ describe("CredentialEditor", () => {
     expect(screen.getByRole("button", { name: "Повторить сохранение" })).not.toBeNull();
   });
 
+  it("reconciles an ambiguous PUT with a safe GET instead of sending the key twice", async () => {
+    const reconciledStatus = { ...storedStatus, key_mask: "sk-…save" };
+    const onChanged = vi.fn();
+    mockRequest
+      .mockRejectedValueOnce(new ApiError(0, "network_error", "Не удалось выполнить запрос."))
+      .mockResolvedValueOnce(reconciledStatus);
+    render(<CredentialEditor status={emptyStatus} onChanged={onChanged} />);
+    const input = screen.getByLabelText("Новый ключ") as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: "sk-ambiguous-secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить ключ" }));
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(reconciledStatus, "saved"));
+    expect(mockRequest).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/credentials/deepseek",
+      expect.objectContaining({ method: "PUT" }),
+    );
+    expect(mockRequest).toHaveBeenNthCalledWith(2, "/api/v1/credentials/deepseek");
+    expect(mockRequest.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "PUT")).toHaveLength(1);
+    expect(input.value).toBe("");
+    expect(screen.queryByRole("button", { name: "Повторить сохранение" })).toBeNull();
+  });
+
+  it("does not claim an ambiguous replacement succeeded when GET still shows a stored key", async () => {
+    const onChanged = vi.fn();
+    mockRequest
+      .mockRejectedValueOnce(new ApiError(0, "network_error", "Не удалось выполнить запрос."))
+      .mockResolvedValueOnce(storedStatus);
+    render(<CredentialEditor status={storedStatus} onChanged={onChanged} />);
+    const input = screen.getByLabelText("Новый ключ") as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: "sk-ambiguous-replacement" } });
+    fireEvent.click(screen.getByRole("button", { name: "Заменить ключ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, заменить" }));
+
+    expect(await screen.findByText("Не удалось подтвердить замену ключа. Проверьте соединение перед повтором.")).not.toBeNull();
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(input.value).toBe("sk-ambiguous-replacement");
+    expect(screen.getByRole("button", { name: "Повторить сохранение" })).not.toBeNull();
+    expect(document.body.textContent).not.toContain("Ключ DeepSeek сохранён. Отчёты включены.");
+    expect(mockRequest.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "PUT")).toHaveLength(1);
+  });
+
+  it("adopts an ambiguous replacement only when GET proves the safe status changed", async () => {
+    const replacedStatus = { ...storedStatus, key_mask: "sk-…next", last_validated_at: "2026-08-12T12:00:00Z" };
+    const onChanged = vi.fn();
+    mockRequest
+      .mockRejectedValueOnce(new ApiError(0, "network_error", "Не удалось выполнить запрос."))
+      .mockResolvedValueOnce(replacedStatus);
+    render(<CredentialEditor status={storedStatus} onChanged={onChanged} />);
+    const input = screen.getByLabelText("Новый ключ") as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: "sk-replacement" } });
+    fireEvent.click(screen.getByRole("button", { name: "Заменить ключ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, заменить" }));
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(replacedStatus, "saved"));
+    expect(input.value).toBe("");
+    expect(screen.getByText("Ключ DeepSeek сохранён. Отчёты включены.")).not.toBeNull();
+    expect(mockRequest.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "PUT")).toHaveLength(1);
+  });
+
   it("never stores or renders credential PUT error messages or fields", async () => {
     const secret = "sk-submitted-private-value";
     mockRequest.mockRejectedValueOnce(new ApiError(
