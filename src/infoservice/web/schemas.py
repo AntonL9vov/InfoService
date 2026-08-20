@@ -22,12 +22,19 @@ class UserSummary(BaseModel):
     timezone: str
 
 
+class ReportLastRun(BaseModel):
+    status: str
+    items_selected: int
+    finished_at: datetime | None
+
+
 class ReportSummary(BaseModel):
     id: UUID
     name: str
     enabled: bool
     next_run_at: datetime | None
     source_count: int
+    last_run: ReportLastRun | None = None
 
 
 class DeepSeekCredentialStatus(BaseModel):

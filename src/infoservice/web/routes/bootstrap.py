@@ -5,10 +5,10 @@ from uuid import UUID
 from fastapi import APIRouter, Request
 from sqlalchemy import func, select
 
-from src.infoservice.db.models import LLMCredential, Source
+from src.infoservice.db.models import LLMCredential, ReportRun, RunStatus, Source
 from src.infoservice.db.repositories.reports import ReportRepository
 from src.infoservice.web.dependencies import AuthenticatedDependency
-from src.infoservice.web.schemas import BootstrapResponse, DeepSeekCredentialStatus, ReportSummary, UserSummary
+from src.infoservice.web.schemas import BootstrapResponse, DeepSeekCredentialStatus, ReportLastRun, ReportSummary, UserSummary
 from src.infoservice.web.source_forms import available_source_forms
 
 
@@ -29,6 +29,33 @@ async def bootstrap(
             .group_by(Source.report_id)
         )
         source_counts = dict(counts.all())
+
+    last_runs: dict[UUID, ReportLastRun] = {}
+    if reports:
+        ranked = (
+            select(
+                ReportRun.report_id,
+                ReportRun.status,
+                ReportRun.items_selected,
+                ReportRun.finished_at,
+                func.row_number()
+                .over(partition_by=ReportRun.report_id, order_by=ReportRun.created_at.desc())
+                .label("recency"),
+            )
+            .where(
+                ReportRun.report_id.in_([report.id for report in reports]),
+                ReportRun.status.in_([RunStatus.SUCCEEDED, RunStatus.FAILED]),
+            )
+            .subquery()
+        )
+        rows = await context.session.execute(
+            select(ranked.c.report_id, ranked.c.status, ranked.c.items_selected, ranked.c.finished_at)
+            .where(ranked.c.recency == 1)
+        )
+        last_runs = {
+            report_id: ReportLastRun(status=status.value, items_selected=items_selected, finished_at=finished_at)
+            for report_id, status, items_selected, finished_at in rows.all()
+        }
 
     credential = (
         await context.session.execute(
@@ -64,6 +91,7 @@ async def bootstrap(
                 enabled=report.enabled,
                 next_run_at=report.next_run_at,
                 source_count=source_counts.get(report.id, 0),
+                last_run=last_runs.get(report.id),
             )
             for report in reports
         ],

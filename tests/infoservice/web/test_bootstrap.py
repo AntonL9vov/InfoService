@@ -98,3 +98,41 @@ async def test_source_forms_are_explicit_complete_and_filtered(api_client, setti
     ]
     telegram_limit = next(field for form in forms if form["type"] == "telegram" for field in form["fields"] if field["name"] == "fetch_limit")
     assert telegram_limit["constraints"] == {"min": 1, "max": 100}
+
+
+async def test_bootstrap_report_summary_includes_last_run(api_client, session: AsyncSession, user, report):
+    from src.infoservice.db.models import ReportRun, RunStatus
+
+    session.add_all([
+        ReportRun(
+            report_id=report.id,
+            trigger="manual",
+            scheduled_for=datetime(2026, 8, 19, 6, tzinfo=timezone.utc),
+            status=RunStatus.FAILED,
+            finished_at=datetime(2026, 8, 19, 6, 5, tzinfo=timezone.utc),
+        ),
+        ReportRun(
+            report_id=report.id,
+            trigger="scheduled",
+            scheduled_for=datetime(2026, 8, 20, 6, tzinfo=timezone.utc),
+            status=RunStatus.SUCCEEDED,
+            finished_at=datetime(2026, 8, 20, 6, 4, tzinfo=timezone.utc),
+            items_seen=20,
+            items_selected=5,
+        ),
+    ])
+    await session.commit()
+
+    body = (await api_client.get("/api/v1/bootstrap")).json()
+
+    assert body["reports"][0]["last_run"] == {
+        "status": "succeeded",
+        "items_selected": 5,
+        "finished_at": "2026-08-20T06:04:00Z",
+    }
+
+
+async def test_bootstrap_report_summary_without_runs_has_null_last_run(api_client, report):
+    body = (await api_client.get("/api/v1/bootstrap")).json()
+
+    assert body["reports"][0]["last_run"] is None
