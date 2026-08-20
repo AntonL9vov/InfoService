@@ -163,3 +163,53 @@ async def test_executor_excludes_matching_topic_or_category(tmp_path, monkeypatc
 
     assert [item.title for item in result.items] == ["Compiler release"]
     assert result.markdown == "Compiler release"
+
+
+@pytest.mark.asyncio
+async def test_executor_passes_report_name_as_scoring_topic(tmp_path, monkeypatch):
+    config = SimpleNamespace(
+        name="Баскетбол",
+        sources=[],
+        language="ru",
+        ai_score_threshold=7.0,
+        max_items=10,
+        categories=[],
+        exclusions=[],
+    )
+    request = ReportExecutionRequest(report_id=uuid4(), config=config, api_key="sk-user-key")
+    seen = {}
+
+    class FakeOrchestrator:
+        def __init__(self, config, storage, runtime_api_key):
+            pass
+
+        async def execute(self, force_hours=None, custom_instruction=None, topic=None):
+            seen["topic"] = topic
+            return SimpleNamespace(summaries={"ru": "# report"}, important_items=[], all_items_count=0, fetch_report={}, usage={})
+
+    monkeypatch.setattr("src.infoservice.execution.horizon.HorizonOrchestrator", FakeOrchestrator)
+
+    await HorizonReportExecutor(storage=SimpleNamespace(data_dir=tmp_path)).execute(request)
+
+    assert seen["topic"] == "Баскетбол"
+
+
+@pytest.mark.asyncio
+async def test_executor_omits_topic_for_nameless_report(tmp_path, monkeypatch):
+    config = SimpleNamespace(sources=[], language="en", ai_score_threshold=7.0, max_items=10, categories=[], exclusions=[])
+    request = ReportExecutionRequest(report_id=uuid4(), config=config, api_key="sk-user-key")
+    seen = {"kwargs": None}
+
+    class FakeOrchestrator:
+        def __init__(self, config, storage, runtime_api_key):
+            pass
+
+        async def execute(self, **kwargs):
+            seen["kwargs"] = kwargs
+            return SimpleNamespace(summaries={"en": "# report"}, important_items=[], all_items_count=0, fetch_report={}, usage={})
+
+    monkeypatch.setattr("src.infoservice.execution.horizon.HorizonOrchestrator", FakeOrchestrator)
+
+    await HorizonReportExecutor(storage=SimpleNamespace(data_dir=tmp_path)).execute(request)
+
+    assert "topic" not in seen["kwargs"]

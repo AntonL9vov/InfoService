@@ -222,6 +222,7 @@ class HorizonOrchestrator:
         force_hours: int | None = None,
         custom_instruction: str | None = None,
         item_filter: Callable[[ContentItem], bool] | None = None,
+        topic: str | None = None,
     ) -> HorizonRunResult:
         """Run Horizon's pipeline without writing files or sending deliveries."""
         self.console.print("[bold cyan]🌅 Horizon - Starting aggregation...[/bold cyan]\n")
@@ -239,17 +240,17 @@ class HorizonOrchestrator:
             if len(merged_items) < len(all_items):
                 self.console.print(f"🔗 Merged {len(all_items) - len(merged_items)} cross-source duplicates → {len(merged_items)} unique items\n")
             if custom_instruction is None:
-                analyzed_items = await self._analyze_content(merged_items)
+                analyzed_items = await self._analyze_content(merged_items, topic=topic)
             else:
-                analyzed_items = await self._analyze_content(merged_items, custom_instruction=custom_instruction)
+                analyzed_items = await self._analyze_content(merged_items, custom_instruction=custom_instruction, topic=topic)
             self.console.print(f"🤖 Analyzed {len(analyzed_items)} items with AI\n")
             if item_filter is not None:
                 analyzed_items = [item for item in analyzed_items if item_filter(item)]
             important_items = (await self.filter_items(analyzed_items, apply_balance=False)).items
             if custom_instruction is None:
-                await self._expand_twitter_discussion(important_items)
+                await self._expand_twitter_discussion(important_items, topic=topic)
             else:
-                await self._expand_twitter_discussion(important_items, custom_instruction=custom_instruction)
+                await self._expand_twitter_discussion(important_items, custom_instruction=custom_instruction, topic=topic)
             important_items = self.apply_balanced_digest(important_items).items
             await self._enrich_important_items(important_items)
 
@@ -777,6 +778,8 @@ class HorizonOrchestrator:
         self,
         items: List[ContentItem],
         custom_instruction: str | None = None,
+        *,
+        topic: str | None = None,
     ) -> None:
         """Second-stage: fetch reply text for important Twitter items and re-analyze.
 
@@ -833,6 +836,7 @@ class HorizonOrchestrator:
         analyzer = ContentAnalyzer(
             ai_client,
             custom_instruction=custom_instruction,
+            topic=topic,
             redaction_secrets=self._runtime_redaction_secrets(),
         )
         await analyzer.analyze_batch(expanded)
@@ -862,6 +866,8 @@ class HorizonOrchestrator:
         self,
         items: List[ContentItem],
         custom_instruction: str | None = None,
+        *,
+        topic: str | None = None,
     ) -> List[ContentItem]:
         """Analyze content items with AI.
 
@@ -877,6 +883,7 @@ class HorizonOrchestrator:
         analyzer = ContentAnalyzer(
             ai_client,
             custom_instruction=custom_instruction,
+            topic=topic,
             redaction_secrets=self._runtime_redaction_secrets(),
         )
 

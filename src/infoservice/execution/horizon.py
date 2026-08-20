@@ -41,6 +41,9 @@ class HorizonReportExecutor:
             item_filter = self._build_item_filter(request.config)
             if item_filter is not None:
                 execute_kwargs["item_filter"] = item_filter
+            topic = getattr(request.config, "name", None)
+            if topic:
+                execute_kwargs["topic"] = topic
             result = await orchestrator.execute(**execute_kwargs)
             language = config.ai.languages[0]
             return ReportExecutionResult(
