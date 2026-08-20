@@ -230,7 +230,7 @@ def test_orchestrator_analyze_content_passes_topic_to_analyzer(monkeypatch):
     created = {}
 
     class FakeAnalyzer:
-        def __init__(self, client, custom_instruction=None, *, topic=None, redaction_secrets=()):
+        def __init__(self, client, custom_instruction=None, *, topic=None, language=None, redaction_secrets=()):
             created["topic"] = topic
 
         async def analyze_batch(self, items):
@@ -251,3 +251,65 @@ def test_orchestrator_analyze_content_passes_topic_to_analyzer(monkeypatch):
 
     asyncio.run(HorizonOrchestrator._analyze_content(fake_self, []))
     assert created["topic"] is None
+
+
+def test_content_analysis_system_with_language_requires_summary_language():
+    from src.ai.prompts import CONTENT_ANALYSIS_SYSTEM, content_analysis_system
+
+    prompt = content_analysis_system("Баскетбол", language="ru")
+    assert "ru" in prompt
+    assert "summary" in prompt and "reason" in prompt
+
+    # Language applies on the legacy path too when explicitly requested.
+    legacy_with_language = content_analysis_system(None, language="ru")
+    assert legacy_with_language.startswith(CONTENT_ANALYSIS_SYSTEM)
+    assert "ru" in legacy_with_language
+
+    assert content_analysis_system(None) == CONTENT_ANALYSIS_SYSTEM
+
+
+def test_analyzer_passes_language_to_system_prompt():
+    from src.ai.prompts import content_analysis_system
+
+    captured = {}
+
+    async def complete(*, system, user):
+        captured["system"] = system
+        return json.dumps({"score": 7.0, "reason": "ok", "summary": "s", "tags": []})
+
+    client = SimpleNamespace(complete=complete)
+    item = _make_item("rss:test:lang")
+
+    asyncio.run(ContentAnalyzer(client, topic="Баскетбол", language="ru")._analyze_item(item))
+
+    assert captured["system"] == content_analysis_system("Баскетбол", language="ru")
+
+
+def test_orchestrator_passes_report_language_only_on_topic_path(monkeypatch):
+    import src.orchestrator as orchestrator_module
+    from src.orchestrator import HorizonOrchestrator
+
+    created = {}
+
+    class FakeAnalyzer:
+        def __init__(self, client, custom_instruction=None, *, topic=None, language=None, redaction_secrets=()):
+            created["topic"], created["language"] = topic, language
+
+        async def analyze_batch(self, items):
+            return items
+
+    monkeypatch.setattr(orchestrator_module, "ContentAnalyzer", FakeAnalyzer)
+    monkeypatch.setattr(orchestrator_module, "create_ai_client", lambda config, api_key=None: SimpleNamespace())
+
+    fake_self = SimpleNamespace(
+        console=SimpleNamespace(print=lambda *a, **k: None),
+        config=SimpleNamespace(ai=SimpleNamespace(languages=["ru"])),
+        runtime_api_key="",
+        _runtime_redaction_secrets=lambda: (),
+    )
+
+    asyncio.run(HorizonOrchestrator._analyze_content(fake_self, [], topic="Баскетбол"))
+    assert created == {"topic": "Баскетбол", "language": "ru"}
+
+    asyncio.run(HorizonOrchestrator._analyze_content(fake_self, []))
+    assert created == {"topic": None, "language": None}

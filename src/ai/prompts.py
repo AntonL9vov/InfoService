@@ -117,15 +117,25 @@ Consider:
 """
 
 
-def content_analysis_system(topic: str | None) -> str:
+SUMMARY_LANGUAGE_INSTRUCTION = """
+Write the `summary` and `reason` fields in this language: {language}. Keep the JSON keys and `tags` in English.
+"""
+
+
+def content_analysis_system(topic: str | None, *, language: str | None = None) -> str:
     """Return the analysis system prompt, topic-relative when a topic is given.
 
     Without a topic (Horizon's CLI, webhook, and MCP paths) the legacy
-    tech-news rubric is returned unchanged.
+    tech-news rubric is returned unchanged. ``language`` appends an output
+    language requirement for the human-readable fields.
     """
     if not topic:
-        return CONTENT_ANALYSIS_SYSTEM
-    return TOPIC_CONTENT_ANALYSIS_SYSTEM.format(topic=_escape_prompt_delimiters(topic))
+        prompt = CONTENT_ANALYSIS_SYSTEM
+    else:
+        prompt = TOPIC_CONTENT_ANALYSIS_SYSTEM.format(topic=_escape_prompt_delimiters(topic))
+    if language:
+        prompt += SUMMARY_LANGUAGE_INSTRUCTION.format(language=_escape_prompt_delimiters(language))
+    return prompt
 
 
 def _escape_prompt_delimiters(value: str) -> str:

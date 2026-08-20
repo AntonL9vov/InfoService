@@ -9,7 +9,7 @@ from src.infoservice.db.repositories.reports import CreateReport
 
 @pytest.mark.parametrize(("threshold", "max_items"), [(0, 1), (10, 30)])
 def test_rule_boundaries_are_accepted(threshold, max_items):
-    draft = rules.build_rule_update(str(threshold), str(max_items), "ru", "24", "", "")
+    draft = rules.build_rule_update(str(threshold), str(max_items), "0", "ru", "24", "", "")
     assert draft.ai_score_threshold == threshold
     assert draft.max_items == max_items
     assert draft.language == "ru"

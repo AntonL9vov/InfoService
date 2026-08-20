@@ -23,10 +23,10 @@ def validate_custom_instruction(value: str) -> str | None:
     if len(value) > 2000: raise ValueError("Инструкция не длиннее 2000 символов")
     return value or None
 
-def build_rule_update(threshold: str, max_items: str, language: str, lookback: str, categories: str, exclusions: str) -> UpdateReport:
-    score, count, hours = float(threshold), int(max_items), int(lookback)
-    if not 0 <= score <= 10 or not 1 <= count <= 30 or language not in {"ru", "en"} or hours < 1: raise ValueError("invalid rules")
-    return UpdateReport(ai_score_threshold=score, max_items=count, language=language, lookback_hours=hours, categories=_csv(categories), exclusions=_csv(exclusions))
+def build_rule_update(threshold: str, max_items: str, min_items: str, language: str, lookback: str, categories: str, exclusions: str) -> UpdateReport:
+    score, count, minimum, hours = float(threshold), int(max_items), int(min_items), int(lookback)
+    if not 0 <= score <= 10 or not 1 <= count <= 30 or not 0 <= minimum <= count or language not in {"ru", "en"} or hours < 1: raise ValueError("invalid rules")
+    return UpdateReport(ai_score_threshold=score, max_items=count, min_items=minimum, language=language, lookback_hours=hours, categories=_csv(categories), exclusions=_csv(exclusions))
 
 
 async def _advance(message: Message, state: FSMContext, key: str, value: str, next_state, prompt: str) -> None:
@@ -76,7 +76,17 @@ async def receive_max_items(message: Message, state: FSMContext) -> None:
             raise ValueError
     except ValueError:
         await message.answer(RULES_INVALID); return
-    await _advance(message, state, "max_items", message.text, EditRules.language, "Язык отчёта: ru или en.")
+    await _advance(message, state, "max_items", message.text, EditRules.min_items, "Минимум материалов в отчёте: от 0 до 30 (0 — только прошедшие порог).")
+
+
+@router.message(EditRules.min_items, F.text)
+async def receive_min_items(message: Message, state: FSMContext) -> None:
+    try:
+        if not 0 <= int(message.text) <= 30:
+            raise ValueError
+    except ValueError:
+        await message.answer(RULES_INVALID); return
+    await _advance(message, state, "min_items", message.text, EditRules.language, "Язык отчёта: ru или en.")
 
 
 @router.message(EditRules.language, F.text)
@@ -101,7 +111,7 @@ async def save_custom_instruction(message: Message, state: FSMContext, session, 
     data = await state.get_data()
     try:
         instruction = validate_custom_instruction("" if message.text.strip() == "-" else message.text)
-        update = build_rule_update(data["threshold"], data["max_items"], data["language"], data["lookback"], data["categories"], data["exclusions"])
+        update = build_rule_update(data["threshold"], data["max_items"], data["min_items"], data["language"], data["lookback"], data["categories"], data["exclusions"])
         update = replace(update, custom_instruction=instruction)
         await ReportRepository(session).update(callback_report_id(f"x:{data['report_id']}"), user.id, update)
     except (ValueError, KeyError, NotFound):

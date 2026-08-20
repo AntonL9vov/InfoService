@@ -90,7 +90,8 @@ class SqlExecutionStore:
                 update(ReportRun)
                 .where(ReportRun.id == context.claim.id, ReportRun.status == RunStatus.RUNNING, ReportRun.worker_id == context.claim.worker_id)
                 .values(status=RunStatus(status), finished_at=datetime.now(timezone.utc), items_seen=result.all_items_count,
-                        items_selected=len(result.items), result_markdown=result.markdown)
+                        items_selected=len(result.items), result_markdown=result.markdown,
+                        score_debug=result.score_debug or None)
             )
             if finalized.rowcount != 1:
                 return False

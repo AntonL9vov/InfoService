@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -32,3 +32,5 @@ class ReportExecutionResult:
     presentation_period: str | None = None
     presentation_items_selected: int | None = None
     failed_sources: tuple[str, ...] = ()
+    # Top analyzed scores from the run, for "why is my report empty" diagnostics.
+    score_debug: list[dict] = field(default_factory=list)

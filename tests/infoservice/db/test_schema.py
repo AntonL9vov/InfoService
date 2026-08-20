@@ -37,3 +37,20 @@ async def test_app_heartbeat_has_one_row_per_role(session):
 
     with pytest.raises(IntegrityError):
         await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_report_min_items_default_and_run_score_debug_roundtrip(session, report):
+    assert report.min_items == 3
+
+    run = ReportRun(
+        report_id=report.id,
+        trigger="manual",
+        scheduled_for=datetime(2026, 8, 20, 6, tzinfo=timezone.utc),
+        score_debug=[{"title": "t", "score": 6.5, "reason": "r", "selected": False}],
+    )
+    session.add(run)
+    await session.commit()
+    await session.refresh(run)
+
+    assert run.score_debug == [{"title": "t", "score": 6.5, "reason": "r", "selected": False}]

@@ -213,3 +213,61 @@ async def test_executor_omits_topic_for_nameless_report(tmp_path, monkeypatch):
     await HorizonReportExecutor(storage=SimpleNamespace(data_dir=tmp_path)).execute(request)
 
     assert "topic" not in seen["kwargs"]
+
+
+@pytest.mark.asyncio
+async def test_executor_passes_min_items_and_copies_score_debug(tmp_path, monkeypatch):
+    config = SimpleNamespace(
+        name="Баскетбол",
+        sources=[],
+        language="ru",
+        ai_score_threshold=7.0,
+        max_items=10,
+        min_items=4,
+        categories=[],
+        exclusions=[],
+    )
+    request = ReportExecutionRequest(report_id=uuid4(), config=config, api_key="sk-user-key")
+    seen = {}
+    snapshot = [{"title": "t", "score": 6.0, "reason": "r", "selected": False}]
+
+    class FakeOrchestrator:
+        def __init__(self, config, storage, runtime_api_key):
+            pass
+
+        async def execute(self, **kwargs):
+            seen.update(kwargs)
+            return SimpleNamespace(
+                summaries={"ru": "# report"}, important_items=[], all_items_count=1,
+                fetch_report={}, usage={}, score_snapshot=snapshot,
+            )
+
+    monkeypatch.setattr("src.infoservice.execution.horizon.HorizonOrchestrator", FakeOrchestrator)
+
+    result = await HorizonReportExecutor(storage=SimpleNamespace(data_dir=tmp_path)).execute(request)
+
+    assert seen["min_items"] == 4
+    assert result.score_debug == snapshot
+
+
+@pytest.mark.asyncio
+async def test_executor_defaults_min_items_and_score_debug(tmp_path, monkeypatch):
+    config = SimpleNamespace(sources=[], language="en", ai_score_threshold=7.0, max_items=10, categories=[], exclusions=[])
+    request = ReportExecutionRequest(report_id=uuid4(), config=config, api_key="sk-user-key")
+    seen = {}
+
+    class FakeOrchestrator:
+        def __init__(self, config, storage, runtime_api_key):
+            pass
+
+        async def execute(self, **kwargs):
+            seen.update(kwargs)
+            # Legacy orchestrator result without a snapshot attribute.
+            return SimpleNamespace(summaries={"en": "# report"}, important_items=[], all_items_count=0, fetch_report={}, usage={})
+
+    monkeypatch.setattr("src.infoservice.execution.horizon.HorizonOrchestrator", FakeOrchestrator)
+
+    result = await HorizonReportExecutor(storage=SimpleNamespace(data_dir=tmp_path)).execute(request)
+
+    assert "min_items" not in seen
+    assert result.score_debug == []

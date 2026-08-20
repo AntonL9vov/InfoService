@@ -35,11 +35,13 @@ class ContentAnalyzer:
         custom_instruction: str | None = None,
         *,
         topic: str | None = None,
+        language: str | None = None,
         redaction_secrets: tuple[str, ...] = (),
     ):
         self.client = ai_client
         self.custom_instruction = custom_instruction
         self.topic = topic
+        self.language = language
         self._redaction_secrets = redaction_secrets
 
     @staticmethod
@@ -166,7 +168,7 @@ class ContentAnalyzer:
 
         # Get AI completion
         response = await self.client.complete(
-            system=content_analysis_system(self.topic),
+            system=content_analysis_system(self.topic, language=self.language),
             user=user_prompt,
         )
 

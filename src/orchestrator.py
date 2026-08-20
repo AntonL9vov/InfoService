@@ -171,6 +171,8 @@ class HorizonRunResult:
     all_items_count: int
     fetch_report: FetchReport
     usage: object
+    # Top analyzed scores (selected or not) for per-run diagnostics.
+    score_snapshot: List[dict] = field(default_factory=list)
 
 
 class HorizonOrchestrator:
@@ -223,6 +225,7 @@ class HorizonOrchestrator:
         custom_instruction: str | None = None,
         item_filter: Callable[[ContentItem], bool] | None = None,
         topic: str | None = None,
+        min_items: int = 0,
     ) -> HorizonRunResult:
         """Run Horizon's pipeline without writing files or sending deliveries."""
         self.console.print("[bold cyan]🌅 Horizon - Starting aggregation...[/bold cyan]\n")
@@ -235,6 +238,7 @@ class HorizonOrchestrator:
             raise RuntimeError(fetch_report.failure_message())
 
         important_items: List[ContentItem] = []
+        score_snapshot: List[dict] = []
         if all_items:
             merged_items = self.merge_cross_source_duplicates(all_items)
             if len(merged_items) < len(all_items):
@@ -247,6 +251,9 @@ class HorizonOrchestrator:
             if item_filter is not None:
                 analyzed_items = [item for item in analyzed_items if item_filter(item)]
             important_items = (await self.filter_items(analyzed_items, apply_balance=False)).items
+            score_snapshot = self._score_snapshot(analyzed_items, important_items)
+            if len(important_items) < min_items:
+                important_items = self._fill_minimum_items(important_items, analyzed_items, min_items)
             if custom_instruction is None:
                 await self._expand_twitter_discussion(important_items, topic=topic)
             else:
@@ -260,7 +267,40 @@ class HorizonOrchestrator:
             lang: await DailySummarizer().generate_summary(important_items, today, len(all_items), language=lang)
             for lang in languages
         }
-        return HorizonRunResult(summaries, important_items, len(all_items), fetch_report, get_usage_snapshot())
+        return HorizonRunResult(summaries, important_items, len(all_items), fetch_report, get_usage_snapshot(), score_snapshot)
+
+    # Fill items below this score never enter a report, even under min_items.
+    MIN_ITEMS_SCORE_FLOOR = 3.0
+    SCORE_SNAPSHOT_SIZE = 5
+
+    @classmethod
+    def _score_snapshot(cls, analyzed_items: List[ContentItem], selected: List[ContentItem]) -> List[dict]:
+        selected_ids = {item.id for item in selected}
+        ranked = sorted(analyzed_items, key=lambda item: item.ai_score or 0, reverse=True)
+        return [
+            {
+                "title": item.title,
+                "score": item.ai_score if item.ai_score is not None else 0,
+                "reason": item.ai_reason or "",
+                "selected": item.id in selected_ids,
+            }
+            for item in ranked[: cls.SCORE_SNAPSHOT_SIZE]
+        ]
+
+    @classmethod
+    def _fill_minimum_items(cls, selected: List[ContentItem], analyzed_items: List[ContentItem], min_items: int) -> List[ContentItem]:
+        selected_ids = {item.id for item in selected}
+        candidates = sorted(
+            (
+                item for item in analyzed_items
+                if item.id not in selected_ids
+                and item.ai_score is not None
+                and item.ai_score >= cls.MIN_ITEMS_SCORE_FLOOR
+            ),
+            key=lambda item: item.ai_score or 0,
+            reverse=True,
+        )
+        return [*selected, *candidates[: max(0, min_items - len(selected))]]
 
     async def run(self, force_hours: int = None) -> None:
         """Run the pipeline and preserve Horizon's file, email, and webhook delivery."""
@@ -837,6 +877,7 @@ class HorizonOrchestrator:
             ai_client,
             custom_instruction=custom_instruction,
             topic=topic,
+            language=(getattr(getattr(self.config, "ai", None), "languages", None) or [None])[0] if topic else None,
             redaction_secrets=self._runtime_redaction_secrets(),
         )
         await analyzer.analyze_batch(expanded)
@@ -884,6 +925,7 @@ class HorizonOrchestrator:
             ai_client,
             custom_instruction=custom_instruction,
             topic=topic,
+            language=(getattr(getattr(self.config, "ai", None), "languages", None) or [None])[0] if topic else None,
             redaction_secrets=self._runtime_redaction_secrets(),
         )
 

@@ -47,7 +47,8 @@ def report_menu(report_id: str, enabled: bool = True) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="Источники", callback_data=f"source:list:{report_id}")],
         [InlineKeyboardButton(text="Правила", callback_data=f"report:rules:{report_id}"), InlineKeyboardButton(text="Расписание", callback_data=f"report:schedule:{report_id}")],
         [InlineKeyboardButton(text=toggle_label, callback_data=f"report:{toggle}:{report_id}"), InlineKeyboardButton(text="Запустить", callback_data=f"report:run:{report_id}")],
-        [InlineKeyboardButton(text="История", callback_data=f"report:history:{report_id}"), InlineKeyboardButton(text="Удалить", callback_data=f"report:delete:{report_id}")],
+        [InlineKeyboardButton(text="История", callback_data=f"report:history:{report_id}"), InlineKeyboardButton(text="Почему так?", callback_data=f"report:scores:{report_id}")],
+        [InlineKeyboardButton(text="Удалить", callback_data=f"report:delete:{report_id}")],
     ])
 
 

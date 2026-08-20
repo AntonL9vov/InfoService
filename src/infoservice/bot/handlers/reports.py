@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from aiogram import F, Router
+from aiogram import F, Router, html
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from pydantic import BaseModel, Field
@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infoservice.bot.keyboards import report_confirmation_menu, report_menu
 from src.infoservice.bot.messages_ru import (ACTION_CANCELLED, HISTORY_EMPTY, MANUAL_RUN_COOLDOWN, MANUAL_RUN_UNAVAILABLE, REPORT_CONFIRMATION, REPORT_CREATED,
-    REPORT_DELETE_CONFIRMATION, REPORT_DELETED, REPORT_NAME_REQUEST, REPORT_NOT_FOUND, REPORTS_MENU)
+    REPORT_DELETE_CONFIRMATION, REPORT_DELETED, REPORT_NAME_REQUEST, REPORT_NOT_FOUND, REPORTS_MENU, SCORES_EMPTY, SCORES_HEADER)
 from src.infoservice.bot.states import CreateReport
 from src.infoservice.db.models import LLMCredential, Report, ReportRun, RunStatus
 from src.infoservice.db.repositories.reports import CreateReport as CreateReportData, ReportRepository
@@ -161,6 +161,30 @@ async def report_history(callback: CallbackQuery, session: AsyncSession, user) -
     buttons = [[InlineKeyboardButton(text=f"Повторить {run.created_at:%d.%m %H:%M}", callback_data=f"report:resend:{run.id}")]
                for run in history if run.status == RunStatus.SUCCEEDED and run.result_markdown and run.created_at >= datetime.now(timezone.utc) - timedelta(days=30)]
     await callback.message.answer("\n".join(f"{run.status}: {run.created_at:%d.%m %H:%M}" for run in history), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None)
+
+
+@router.callback_query(F.data.startswith("report:scores:"))
+async def report_scores(callback: CallbackQuery, session: AsyncSession, user) -> None:
+    report_id = callback_report_id(callback.data)
+    if report_id is None or await _owned(callback, session, user, report_id) is None:
+        return
+    await callback.answer()
+    run = await session.scalar(
+        select(ReportRun)
+        .where(ReportRun.report_id == report_id, ReportRun.status == RunStatus.SUCCEEDED, ReportRun.score_debug.is_not(None))
+        .order_by(ReportRun.created_at.desc())
+        .limit(1)
+    )
+    if run is None or not run.score_debug:
+        await callback.message.answer(SCORES_EMPTY)
+        return
+    lines = [SCORES_HEADER]
+    for entry in run.score_debug:
+        marker = "✅" if entry.get("selected") else "▫️"
+        title = html.quote(str(entry.get("title", ""))[:80])
+        reason = html.quote(str(entry.get("reason", ""))[:200])
+        lines.append(f"{marker} {entry.get('score', 0)} — {title}\n{reason}")
+    await callback.message.answer("\n\n".join(lines), parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("report:run:"))

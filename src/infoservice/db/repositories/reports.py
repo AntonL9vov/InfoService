@@ -36,6 +36,7 @@ class UpdateReport:
     lookback_hours: int | None = None
     ai_score_threshold: float | None = None
     max_items: int | None = None
+    min_items: int | None = None
     categories: list[str] | None = None
     exclusions: list[str] | None = None
     custom_instruction: str | None = None

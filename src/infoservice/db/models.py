@@ -117,6 +117,7 @@ class Report(TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("ai_score_threshold >= 0 AND ai_score_threshold <= 10", name="ck_reports_ai_score_threshold"),
         CheckConstraint("max_items >= 1 AND max_items <= 30", name="ck_reports_max_items"),
+        CheckConstraint("min_items >= 0 AND min_items <= 30", name="ck_reports_min_items"),
         Index("ix_reports_user_id", "user_id"),
         Index("ix_reports_enabled_next_run_at", "enabled", "next_run_at"),
     )
@@ -129,6 +130,7 @@ class Report(TimestampMixin, Base):
     lookback_hours: Mapped[int] = mapped_column(Integer, default=24, server_default="24", nullable=False)
     ai_score_threshold: Mapped[float] = mapped_column(default=7.0, server_default="7", nullable=False)
     max_items: Mapped[int] = mapped_column(Integer, default=10, server_default="10", nullable=False)
+    min_items: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
     categories: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
     exclusions: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]", nullable=False)
     custom_instruction: Mapped[str | None] = mapped_column(Text)
@@ -177,6 +179,7 @@ class ReportRun(TimestampMixin, Base):
     items_seen: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     items_selected: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     result_markdown: Mapped[str | None] = mapped_column(Text)
+    score_debug: Mapped[list[dict] | None] = mapped_column(JSONB)
     error_summary: Mapped[str | None] = mapped_column(Text)
 
     report: Mapped[Report] = relationship(back_populates="runs")
