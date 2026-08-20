@@ -41,6 +41,12 @@ class HorizonReportExecutor:
             item_filter = self._build_item_filter(request.config)
             if item_filter is not None:
                 execute_kwargs["item_filter"] = item_filter
+            topic = getattr(request.config, "name", None)
+            if topic:
+                execute_kwargs["topic"] = topic
+            min_items = getattr(request.config, "min_items", 0) or 0
+            if min_items:
+                execute_kwargs["min_items"] = min_items
             result = await orchestrator.execute(**execute_kwargs)
             language = config.ai.languages[0]
             return ReportExecutionResult(
@@ -49,6 +55,7 @@ class HorizonReportExecutor:
                 all_items_count=result.all_items_count,
                 fetch_report=result.fetch_report.to_dict() if hasattr(result.fetch_report, "to_dict") else result.fetch_report,
                 usage=result.usage,
+                score_debug=list(getattr(result, "score_snapshot", []) or []),
             )
         finally:
             runtime_api_key = ""

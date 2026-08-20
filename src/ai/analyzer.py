@@ -9,7 +9,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, MofNCompleteColumn
 
 from .client import AIClient
-from .prompts import CONTENT_ANALYSIS_SYSTEM, CONTENT_ANALYSIS_USER, build_analysis_prompt
+from .prompts import CONTENT_ANALYSIS_USER, build_analysis_prompt, content_analysis_system
 from .utils import parse_json_response
 from ..models import ContentItem
 from ..infoservice.security.credentials import redact_secret_text
@@ -34,10 +34,14 @@ class ContentAnalyzer:
         ai_client: AIClient,
         custom_instruction: str | None = None,
         *,
+        topic: str | None = None,
+        language: str | None = None,
         redaction_secrets: tuple[str, ...] = (),
     ):
         self.client = ai_client
         self.custom_instruction = custom_instruction
+        self.topic = topic
+        self.language = language
         self._redaction_secrets = redaction_secrets
 
     @staticmethod
@@ -164,7 +168,7 @@ class ContentAnalyzer:
 
         # Get AI completion
         response = await self.client.complete(
-            system=CONTENT_ANALYSIS_SYSTEM,
+            system=content_analysis_system(self.topic, language=self.language),
             user=user_prompt,
         )
 

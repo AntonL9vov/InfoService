@@ -20,6 +20,7 @@ class EditRules(StatesGroup):
     categories = State()
     exclusions = State()
     max_items = State()
+    min_items = State()
     language = State()
     lookback = State()
     custom_instruction = State()

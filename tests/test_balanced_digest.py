@@ -166,13 +166,13 @@ def test_run_applies_balanced_digest_before_enrichment(tmp_path, monkeypatch) ->
     async def fetch_all_sources(since):  # type: ignore[no-untyped-def]
         return items
 
-    async def analyze_content(input_items):  # type: ignore[no-untyped-def]
+    async def analyze_content(input_items, **kwargs):  # type: ignore[no-untyped-def]
         return input_items
 
     async def merge_topic_duplicates(input_items, *, log=True):  # type: ignore[no-untyped-def]
         return input_items
 
-    async def expand_twitter_discussion(input_items):  # type: ignore[no-untyped-def]
+    async def expand_twitter_discussion(input_items, **kwargs):  # type: ignore[no-untyped-def]
         return None
 
     async def enrich_important_items(input_items):  # type: ignore[no-untyped-def]
@@ -208,13 +208,13 @@ def test_run_balances_after_twitter_reanalysis(tmp_path, monkeypatch) -> None:
     async def fetch_all_sources(since):  # type: ignore[no-untyped-def]
         return items
 
-    async def analyze_content(input_items):  # type: ignore[no-untyped-def]
+    async def analyze_content(input_items, **kwargs):  # type: ignore[no-untyped-def]
         return input_items
 
     async def merge_topic_duplicates(input_items, *, log=True):  # type: ignore[no-untyped-def]
         return input_items
 
-    async def expand_twitter_discussion(input_items):  # type: ignore[no-untyped-def]
+    async def expand_twitter_discussion(input_items, **kwargs):  # type: ignore[no-untyped-def]
         input_items[0].ai_score = 7.0
         input_items[1].ai_score = 10.0
         input_items.sort(key=lambda item: item.ai_score or 0, reverse=True)

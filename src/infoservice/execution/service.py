@@ -123,6 +123,7 @@ class SqlExecutionStore:
                 .values(status=run_status, finished_at=datetime.now(timezone.utc), items_seen=result.all_items_count,
                         items_selected=len(result.items),
                         result_markdown=None if run_status == RunStatus.FAILED else result.markdown,
+                        score_debug=result.score_debug or None,
                         error_summary=safe_summary)
             )
             if finalized.rowcount != 1:

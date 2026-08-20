@@ -5,8 +5,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "20260812_05"
-down_revision = "20260721_04"
+revision = "20260820_06"
+down_revision = "20260820_05"
 branch_labels = None
 depends_on = None
 
