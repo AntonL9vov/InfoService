@@ -26,6 +26,7 @@ class CreateReport:
     lookback_hours: int = 24
     ai_score_threshold: float = 7.0
     max_items: int = 10
+    min_items: int = 3
     categories: list[str] | None = None
     exclusions: list[str] | None = None
     custom_instruction: str | None = None

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from src.infoservice.db.models import Report, Source
 from src.infoservice.db.repositories.reports import CreateReport, UNSET, UpdateReport
@@ -60,6 +60,7 @@ class ReportCreateRequest(BaseModel):
     lookback_hours: int = Field(default=24, ge=1)
     ai_score_threshold: float = Field(default=7.0, ge=0, le=10)
     max_items: int = Field(default=10, ge=1, le=30)
+    min_items: int = Field(default=3, ge=0, le=30)
     categories: list[ReportListValue] = Field(
         default_factory=list,
         max_length=_MAX_REPORT_LIST_VALUES,
@@ -81,6 +82,7 @@ class ReportCreateRequest(BaseModel):
             lookback_hours=self.lookback_hours,
             ai_score_threshold=self.ai_score_threshold,
             max_items=self.max_items,
+            min_items=self.min_items,
             categories=self.categories,
             exclusions=self.exclusions,
             custom_instruction=self.custom_instruction,
@@ -89,6 +91,12 @@ class ReportCreateRequest(BaseModel):
             timezone=timezone_name,
             next_run_at=next_run_at,
         )
+
+    @model_validator(mode="after")
+    def _min_items_within_max(self) -> "ReportCreateRequest":
+        if self.min_items > self.max_items:
+            raise ValueError("Минимум материалов не может превышать максимум")
+        return self
 
 
 class ReportUpdateRequest(BaseModel):
@@ -100,6 +108,7 @@ class ReportUpdateRequest(BaseModel):
     lookback_hours: int = Field(default=None, ge=1)
     ai_score_threshold: float = Field(default=None, ge=0, le=10)
     max_items: int = Field(default=None, ge=1, le=30)
+    min_items: int = Field(default=None, ge=0, le=30)
     categories: list[ReportListValue] = Field(default=None, max_length=_MAX_REPORT_LIST_VALUES)
     exclusions: list[ReportListValue] = Field(default=None, max_length=_MAX_REPORT_LIST_VALUES)
     custom_instruction: str | None = Field(default=None, max_length=2000)
@@ -121,6 +130,7 @@ class ReportUpdateRequest(BaseModel):
             lookback_hours=self.lookback_hours,
             ai_score_threshold=self.ai_score_threshold,
             max_items=self.max_items,
+            min_items=self.min_items,
             categories=self.categories,
             exclusions=self.exclusions,
             custom_instruction=(
@@ -141,6 +151,7 @@ class ReportResponse(BaseModel):
     lookback_hours: int
     ai_score_threshold: float
     max_items: int
+    min_items: int
     categories: list[str]
     exclusions: list[str]
     custom_instruction: str | None
@@ -159,6 +170,7 @@ class ReportResponse(BaseModel):
             lookback_hours=report.lookback_hours,
             ai_score_threshold=report.ai_score_threshold,
             max_items=report.max_items,
+            min_items=report.min_items,
             categories=report.categories,
             exclusions=report.exclusions,
             custom_instruction=report.custom_instruction,

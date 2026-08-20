@@ -4,51 +4,52 @@ from uuid import uuid4
 import pytest
 
 from src.infoservice.bot.handlers import reports
-from src.infoservice.bot.states import CreateReport
+from src.infoservice.bot.keyboards import main_menu, report_list_menu, report_menu
 
 
-@pytest.mark.asyncio
-async def test_report_wizard_commits_only_after_confirmation(monkeypatch):
-    created = []
+def _settings(url: str | None = "https://app.example.com"):
+    return SimpleNamespace(mini_app_url=url)
 
-    class Repository:
-        def __init__(self, session):
-            pass
 
-        async def create(self, user_id, draft):
-            created.append((user_id, draft))
-            return SimpleNamespace(id=uuid4(), name=draft.name, enabled=True)
+def _buttons(markup):
+    return [button for row in markup.inline_keyboard for button in row]
 
-    class State:
-        data = {}
-        cleared = False
-        value = None
 
-        async def set_state(self, value): self.value = value
-        async def update_data(self, **data): self.data.update(data)
-        async def get_data(self): return self.data
-        async def clear(self): self.cleared = True
+def test_main_menu_opens_mini_app_instead_of_wizards():
+    buttons = _buttons(main_menu("https://app.example.com"))
 
-    class Message:
-        text = "AI"
-        async def answer(self, *_args, **_kwargs): pass
+    web_app_urls = [button.web_app.url for button in buttons if button.web_app]
+    assert web_app_urls == ["https://app.example.com/"]
+    callbacks = [button.callback_data for button in buttons if button.callback_data]
+    assert "report:create" not in callbacks
+    assert "llm" not in callbacks
 
-    class Callback:
-        message = Message()
-        async def answer(self, *_args, **_kwargs): pass
 
-    monkeypatch.setattr(reports, "ReportRepository", Repository)
-    state = State()
-    await reports.begin_create_report(Callback(), state)
-    assert state.data == {}
-    await reports.receive_report_name(Message(), state)
-    assert created == []
-    await reports.confirm_create_report(Callback(), state, object(), SimpleNamespace(id="user-id", timezone="UTC"))
+def test_main_menu_without_mini_app_url_has_no_web_app_button():
+    buttons = _buttons(main_menu(None))
+    assert all(button.web_app is None for button in buttons)
 
-    assert [item[1].name for item in created] == ["AI"]
-    assert created[0][1].next_run_at is not None
-    assert state.cleared is True
-    assert CreateReport.name.state.endswith(":name")
+
+def test_report_menu_deep_links_to_report_settings():
+    report_id = str(uuid4())
+    buttons = _buttons(report_menu(report_id, "https://app.example.com"))
+
+    web_app_urls = [button.web_app.url for button in buttons if button.web_app]
+    assert web_app_urls == [f"https://app.example.com/?report={report_id}"]
+    callbacks = [button.callback_data for button in buttons if button.callback_data]
+    assert f"report:run:{report_id}" in callbacks
+    assert f"report:scores:{report_id}" in callbacks
+    assert f"report:history:{report_id}" in callbacks
+    # Configuration callbacks are gone — the Mini App owns them.
+    assert not any(cb and (cb.startswith("report:rules") or cb.startswith("report:delete")) for cb in callbacks)
+
+
+def test_report_list_offers_creation_only_through_mini_app():
+    report = SimpleNamespace(id=uuid4(), name="Python")
+    buttons = _buttons(report_list_menu([report], "https://app.example.com"))
+
+    assert [b.web_app.url for b in buttons if b.web_app] == ["https://app.example.com/"]
+    assert f"report:view:{report.id}" in [b.callback_data for b in buttons if b.callback_data]
 
 
 @pytest.mark.asyncio
@@ -66,7 +67,7 @@ async def test_foreign_report_callback_is_hidden(monkeypatch):
 
     monkeypatch.setattr(reports, "ReportRepository", Repository)
     callback = Callback()
-    await reports.view_report(callback, object(), SimpleNamespace(id="user-id"))
+    await reports.view_report(callback, object(), SimpleNamespace(id="user-id"), _settings())
 
     assert callback.calls == [("Отчёт не найден", {"show_alert": True})]
 
@@ -91,30 +92,6 @@ async def test_manual_run_requires_credential(monkeypatch):
     callback = Callback()
     await reports.manual_run(callback, Session(), SimpleNamespace(id=uuid4()))
     assert callback.calls == [("Для запуска добавьте ключ DeepSeek.", {"show_alert": True})]
-
-
-@pytest.mark.asyncio
-async def test_newreport_command_starts_name_state():
-    replies = []
-
-    class Message:
-        async def answer(self, text, **kwargs):
-            replies.append((text, kwargs))
-
-    class State:
-        value = None
-
-        async def clear(self):
-            self.value = None
-
-        async def set_state(self, value):
-            self.value = value
-
-    state = State()
-    await reports.new_report_command(Message(), state)
-
-    assert state.value == CreateReport.name
-    assert "название" in replies[-1][0].lower()
 
 
 @pytest.mark.asyncio
@@ -145,7 +122,7 @@ async def test_reports_command_clears_state_and_lists_owned_reports(monkeypatch)
     message = Message()
     state = State()
     await reports.reports_command(
-        message, state, object(), SimpleNamespace(id="user-id")
+        message, state, object(), SimpleNamespace(id="user-id"), _settings()
     )
 
     assert state.cleared is True

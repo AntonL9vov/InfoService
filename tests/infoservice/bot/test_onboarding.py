@@ -14,7 +14,7 @@ from src.infoservice.settings import Settings
 
 
 def test_main_menu_exposes_the_required_callback_ids():
-    assert MAIN_MENU_CALLBACKS == ("reports", "report:create", "llm", "settings", "help")
+    assert MAIN_MENU_CALLBACKS == ("reports", "settings", "help")
 
 
 def test_main_menu_adds_web_app_button_when_url_is_configured():
@@ -38,7 +38,7 @@ def test_main_menu_keeps_fallback_callbacks_without_url():
         if button.callback_data
     }
 
-    assert {"reports", "report:create", "llm", "settings", "help"} <= callback_data
+    assert {"reports", "settings", "help"} <= callback_data
     assert all(button.web_app is None for row in markup.inline_keyboard for button in row)
 
 
@@ -116,7 +116,7 @@ def test_dispatcher_registers_user_middleware_on_message_and_callback_observers(
         assert isinstance(middlewares[0], PrivateUserMiddleware)
         assert middlewares[0]._session_factory is session_factory
     router_names = [router.name for router in dispatcher.sub_routers]
-    assert router_names.index("sources") < router_names.index("source_wizard")
+    assert router_names == ["navigation", "start", "reports"]
 
 
 @pytest.mark.asyncio

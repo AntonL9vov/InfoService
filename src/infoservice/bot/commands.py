@@ -8,9 +8,7 @@ BOT_COMMANDS = (
     BotCommand(command="start", description="Начать работу с ботом"),
     BotCommand(command="menu", description="Открыть главное меню"),
     BotCommand(command="reports", description="Показать мои отчёты"),
-    BotCommand(command="newreport", description="Создать новый отчёт"),
-    BotCommand(command="sources", description="Управлять источниками"),
-    BotCommand(command="settings", description="Настройки и ключ DeepSeek"),
+    BotCommand(command="settings", description="Часовой пояс"),
     BotCommand(command="help", description="Команды и примеры"),
     BotCommand(command="cancel", description="Отменить текущее действие"),
 )

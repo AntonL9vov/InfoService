@@ -9,16 +9,9 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.infoservice.bot.commands import configure_bot_commands
-from src.infoservice.bot.handlers.credentials import router as credentials_router
 from src.infoservice.bot.handlers.navigation import router as navigation_router
 from src.infoservice.bot.handlers.start import router as start_router
 from src.infoservice.bot.handlers.reports import router as reports_router
-from src.infoservice.bot.handlers.rules import router as rules_router
-from src.infoservice.bot.handlers.schedules import router as schedules_router
-from src.infoservice.bot.handlers.source_wizard import (
-    router as source_wizard_router,
-)
-from src.infoservice.bot.handlers.sources import router as sources_router
 from src.infoservice.bot.middleware import PrivateUserMiddleware
 from src.infoservice.db.session import create_session_factory
 from src.infoservice.db.heartbeats import touch_heartbeat
@@ -40,12 +33,7 @@ def create_dispatcher(settings: Settings, session_factory: async_sessionmaker[As
     dispatcher.include_routers(
         navigation_router,
         start_router,
-        credentials_router,
         reports_router,
-        rules_router,
-        schedules_router,
-        sources_router,
-        source_wizard_router,
     )
     return dispatcher
 

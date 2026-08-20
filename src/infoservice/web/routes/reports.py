@@ -69,6 +69,19 @@ async def update_report(
 ) -> ReportResponse:
     repository = ReportRepository(context.session)
     current = await repository.get_owned(report_id, context.user.id)
+    effective_min = payload.min_items if payload.min_items is not None else current.min_items
+    effective_max = payload.max_items if payload.max_items is not None else current.max_items
+    if effective_min > effective_max:
+        raise RequestValidationError(
+            errors=[
+                {
+                    "type": "value_error",
+                    "loc": ("body", "min_items"),
+                    "msg": "Минимум материалов не может превышать максимум",
+                    "input": payload.min_items,
+                }
+            ]
+        )
     effective_enabled = payload.enabled if payload.enabled is not None else current.enabled
     schedule_kind = payload.schedule_kind or current.schedule_kind
     schedule_value = payload.schedule_value or current.schedule_value

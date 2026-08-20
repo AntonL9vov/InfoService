@@ -1,8 +1,12 @@
-"""Owner-scoped report creation, CRUD and history callbacks."""
+"""Owner-scoped report viewing, quick actions, and history callbacks.
+
+All configuration (creating, editing, deleting reports, sources, and
+credentials) lives in the Mini App; the bot keeps only high-frequency
+actions next to delivered reports.
+"""
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
@@ -10,37 +14,19 @@ from aiogram import F, Router, html
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.infoservice.bot.keyboards import report_confirmation_menu, report_menu
-from src.infoservice.bot.messages_ru import (ACTION_CANCELLED, HISTORY_EMPTY, MANUAL_RUN_COOLDOWN, MANUAL_RUN_UNAVAILABLE, REPORT_CONFIRMATION, REPORT_CREATED,
-    REPORT_DELETE_CONFIRMATION, REPORT_DELETED, REPORT_NAME_REQUEST, REPORT_NOT_FOUND, REPORTS_MENU, SCORES_EMPTY, SCORES_HEADER)
-from src.infoservice.bot.states import CreateReport
+from src.infoservice.bot.keyboards import report_list_menu, report_menu
+from src.infoservice.bot.messages_ru import (HISTORY_EMPTY, MANUAL_RUN_COOLDOWN, MANUAL_RUN_UNAVAILABLE,
+    REPORT_NOT_FOUND, REPORTS_MENU, REPORTS_MENU_EMPTY, SCORES_EMPTY, SCORES_HEADER)
 from src.infoservice.db.models import LLMCredential, Report, ReportRun, RunStatus
-from src.infoservice.db.repositories.reports import CreateReport as CreateReportData, ReportRepository
+from src.infoservice.db.repositories.reports import ReportRepository
 from src.infoservice.db.repositories.manual_runs import ManualRunRepository, ManualRunResult
 from src.infoservice.errors import NotFound
-from src.infoservice.scheduling.calculator import ScheduleSpec, next_occurrence
+from src.infoservice.settings import Settings
 
 router = Router(name="reports")
-
-
-class ReportDraft(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
-    language: str = "en"
-    lookback_hours: int = 24
-    ai_score_threshold: float = 7.0
-    max_items: int = 10
-    categories: list[str] = Field(default_factory=list)
-    exclusions: list[str] = Field(default_factory=list)
-    custom_instruction: str | None = None
-    schedule_kind: str = "daily"
-    schedule_value: str = "09:00"
-
-    def create_data(self, timezone_name: str | None) -> CreateReportData:
-        return CreateReportData(**self.model_dump(), timezone=timezone_name)
 
 
 def callback_report_id(data: str | None) -> UUID | None:
@@ -58,85 +44,33 @@ async def _owned(callback: CallbackQuery, session: AsyncSession, user, report_id
         return None
 
 
-def report_list_markup(reports) -> InlineKeyboardMarkup:
-    buttons = [[InlineKeyboardButton(text="Создать отчёт", callback_data="report:create")]]
-    buttons.extend(
-        [InlineKeyboardButton(text=report.name, callback_data=f"report:view:{report.id}")]
-        for report in reports
-    )
-    buttons.append([InlineKeyboardButton(text="‹ Главное меню", callback_data="menu")])
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
+def _mini_app_url(settings: Settings) -> str | None:
+    return str(settings.mini_app_url) if settings.mini_app_url else None
+
+
+def _report_list(reports, settings: Settings) -> tuple[str, InlineKeyboardMarkup]:
+    text = REPORTS_MENU if reports else REPORTS_MENU_EMPTY
+    return text, report_list_menu(reports, _mini_app_url(settings))
 
 
 @router.message(Command("reports"))
-async def reports_command(message: Message, state: FSMContext, session, user) -> None:
+async def reports_command(message: Message, state: FSMContext, session, user, settings: Settings) -> None:
     await state.clear()
     reports = await ReportRepository(session).list_owned(user.id)
-    text = REPORTS_MENU if reports else f"{REPORTS_MENU}\nСоздайте первый отчёт."
-    await message.answer(text, reply_markup=report_list_markup(reports))
-
-
-@router.message(Command("newreport"))
-async def new_report_command(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    await state.set_state(CreateReport.name)
-    await message.answer(REPORT_NAME_REQUEST)
+    text, markup = _report_list(reports, settings)
+    await message.answer(text, reply_markup=markup)
 
 
 @router.callback_query(F.data == "reports")
-async def list_reports(callback: CallbackQuery, session: AsyncSession, user) -> None:
+async def list_reports(callback: CallbackQuery, session: AsyncSession, user, settings: Settings) -> None:
     await callback.answer()
     reports = await ReportRepository(session).list_owned(user.id)
-    text = REPORTS_MENU if reports else f"{REPORTS_MENU}\nСоздайте первый отчёт."
-    await callback.message.answer(text, reply_markup=report_list_markup(reports))
-
-
-@router.callback_query(F.data == "report:create")
-async def begin_create_report(callback: CallbackQuery, state: FSMContext) -> None:
-    await callback.answer()
-    await state.set_state(CreateReport.name)
-    await callback.message.answer(REPORT_NAME_REQUEST)
-
-
-@router.message(CreateReport.name, F.text)
-async def receive_report_name(message: Message, state: FSMContext) -> None:
-    try:
-        draft = ReportDraft(name=message.text.strip())
-    except ValueError:
-        await message.answer(REPORT_NAME_REQUEST)
-        return
-    await state.update_data(report_draft=draft.model_dump())
-    await state.set_state(CreateReport.confirmation)
-    await message.answer(REPORT_CONFIRMATION.format(name=draft.name), reply_markup=report_confirmation_menu())
-
-
-@router.callback_query(CreateReport.confirmation, F.data == "report:confirm")
-async def confirm_create_report(callback: CallbackQuery, state: FSMContext, session: AsyncSession, user) -> None:
-    await callback.answer()
-    data = await state.get_data()
-    raw_draft = data.get("report_draft")
-    if raw_draft is None:
-        await callback.message.answer(ACTION_CANCELLED)
-        return
-    draft = ReportDraft.model_validate(raw_draft)
-    timezone_name = getattr(user, "timezone", None) or "UTC"
-    create_data = draft.create_data(timezone_name)
-    spec = ScheduleSpec(create_data.schedule_kind, create_data.schedule_value, timezone_name)
-    create_data = replace(create_data, next_run_at=next_occurrence(spec, datetime.now(timezone.utc)))
-    report = await ReportRepository(session).create(user.id, create_data)
-    await state.clear()
-    await callback.message.answer(REPORT_CREATED, reply_markup=report_menu(str(report.id), report.enabled))
-
-
-@router.callback_query(CreateReport.confirmation, F.data == "report:cancel")
-async def cancel_create_report(callback: CallbackQuery, state: FSMContext) -> None:
-    await callback.answer()
-    await state.clear()
-    await callback.message.answer(ACTION_CANCELLED)
+    text, markup = _report_list(reports, settings)
+    await callback.message.answer(text, reply_markup=markup)
 
 
 @router.callback_query(F.data.startswith("report:view:"))
-async def view_report(callback: CallbackQuery, session: AsyncSession, user) -> None:
+async def view_report(callback: CallbackQuery, session: AsyncSession, user, settings: Settings) -> None:
     report_id = callback_report_id(callback.data)
     if report_id is None:
         await callback.answer(REPORT_NOT_FOUND, show_alert=True)
@@ -145,25 +79,11 @@ async def view_report(callback: CallbackQuery, session: AsyncSession, user) -> N
     if report is None:
         return
     await callback.answer()
-    await callback.message.answer(f"{report.name}\nПорог: {report.ai_score_threshold}", reply_markup=report_menu(str(report.id), report.enabled))
-
-
-@router.callback_query(F.data.startswith("report:delete:"))
-async def request_delete_report(callback: CallbackQuery, session: AsyncSession, user) -> None:
-    report_id = callback_report_id(callback.data)
-    if report_id is None or await _owned(callback, session, user, report_id) is None: return
-    await callback.answer()
-    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-    await callback.message.answer(REPORT_DELETE_CONFIRMATION, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Да, удалить", callback_data=f"report:delete-confirm:{report_id}")]]))
-
-
-@router.callback_query(F.data.startswith("report:delete-confirm:"))
-async def delete_report(callback: CallbackQuery, session: AsyncSession, user) -> None:
-    report_id = callback_report_id(callback.data)
-    if report_id is None or await _owned(callback, session, user, report_id) is None: return
-    await ReportRepository(session).delete(report_id, user.id)
-    await callback.answer()
-    await callback.message.answer(REPORT_DELETED)
+    status = "включён" if report.enabled else "выключен"
+    await callback.message.answer(
+        f"{report.name}\nСтатус: {status} · Порог: {report.ai_score_threshold}",
+        reply_markup=report_menu(str(report.id), _mini_app_url(settings)),
+    )
 
 
 async def completed_history(session: AsyncSession, user_id, report_id: UUID):

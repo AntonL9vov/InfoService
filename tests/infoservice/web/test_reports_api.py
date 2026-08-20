@@ -25,6 +25,7 @@ def valid_report_payload(*, name: str = "AI daily") -> dict[str, object]:
         "lookback_hours": 24,
         "ai_score_threshold": 7,
         "max_items": 10,
+        "min_items": 3,
         "categories": ["AI"],
         "exclusions": [],
         "custom_instruction": "Prefer primary sources",
@@ -327,3 +328,25 @@ async def test_report_patch_uses_the_same_string_list_limits(api_client, report)
 
     assert response.status_code == 422
     assert next(iter(response.json()["error"]["fields"])).startswith("categories")
+
+
+async def test_create_rejects_min_items_above_max_items(api_client):
+    payload = valid_report_payload(name="Greedy")
+    payload["min_items"] = 12
+    payload["max_items"] = 10
+
+    response = await api_client.post("/api/v1/reports", json=payload)
+
+    assert response.status_code == 422
+
+
+async def test_update_validates_min_items_against_effective_max(api_client):
+    created = await api_client.post("/api/v1/reports", json=valid_report_payload(name="Bounded"))
+    report_id = created.json()["id"]
+
+    rejected = await api_client.patch(f"/api/v1/reports/{report_id}", json={"min_items": 20})
+    assert rejected.status_code == 422
+
+    accepted = await api_client.patch(f"/api/v1/reports/{report_id}", json={"min_items": 5})
+    assert accepted.status_code == 200
+    assert accepted.json()["min_items"] == 5

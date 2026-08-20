@@ -3,73 +3,16 @@ from uuid import uuid4
 
 import pytest
 
-from src.infoservice.bot.handlers import reports, rules
-from src.infoservice.bot.states import EditRules
-
-
-class State:
-    def __init__(self):
-        self.data = {}
-        self.value = None
-
-    async def set_state(self, value): self.value = value
-    async def update_data(self, **data): self.data.update(data)
-    async def get_data(self): return self.data
-    async def clear(self): self.data = {}
+from src.infoservice.bot.handlers import reports
 
 
 class Message:
-    def __init__(self, text):
+    def __init__(self, text=""):
         self.text = text
         self.answers = []
 
     async def answer(self, text, **_kwargs):
         self.answers.append(text)
-
-
-def test_build_rule_update_carries_min_items():
-    update = rules.build_rule_update("7", "10", "3", "ru", "24", "", "")
-    assert update.min_items == 3
-    assert update.max_items == 10
-
-
-@pytest.mark.parametrize("min_items", ["-1", "31", "11"])
-def test_build_rule_update_rejects_invalid_min_items(min_items):
-    # 11 exceeds max_items=10; a guaranteed minimum above the cap is unsatisfiable.
-    with pytest.raises(ValueError):
-        rules.build_rule_update("7", "10", min_items, "ru", "24", "", "")
-
-
-@pytest.mark.asyncio
-async def test_max_items_step_advances_to_min_items():
-    state = State()
-    message = Message("10")
-
-    await rules.receive_max_items(message, state)
-
-    assert state.value == EditRules.min_items
-    assert state.data["max_items"] == "10"
-
-
-@pytest.mark.asyncio
-async def test_min_items_step_advances_to_language():
-    state = State()
-    message = Message("3")
-
-    await rules.receive_min_items(message, state)
-
-    assert state.value == EditRules.language
-    assert state.data["min_items"] == "3"
-
-
-@pytest.mark.asyncio
-async def test_min_items_step_rejects_garbage():
-    state = State()
-    message = Message("много")
-
-    await rules.receive_min_items(message, state)
-
-    assert state.value is None
 
 
 @pytest.mark.asyncio

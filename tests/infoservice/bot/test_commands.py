@@ -17,8 +17,6 @@ def test_bot_commands_have_expected_order_and_russian_descriptions():
         "start",
         "menu",
         "reports",
-        "newreport",
-        "sources",
         "settings",
         "help",
         "cancel",
@@ -26,6 +24,7 @@ def test_bot_commands_have_expected_order_and_russian_descriptions():
     assert all(isinstance(item, BotCommand) for item in BOT_COMMANDS)
     assert all(item.description.strip() for item in BOT_COMMANDS)
     assert "отч" in BOT_COMMANDS[2].description.lower()
+    assert not any(item.command in {"newreport", "sources"} for item in BOT_COMMANDS)
 
 
 @pytest.mark.asyncio
@@ -70,7 +69,7 @@ async def test_menu_clears_draft_and_shows_hybrid_keyboard():
     assert state.cleared is True
     markup = message.answers[-1][1]["reply_markup"]
     labels = [button.text for row in markup.inline_keyboard for button in row]
-    assert labels == ["📰 Мои отчёты", "➕ Новый отчёт", "🔑 DeepSeek", "⚙️ Настройки", "❓ Помощь"]
+    assert labels == ["📰 Мои отчёты", "🌍 Часовой пояс", "❓ Помощь"]
 
 
 @pytest.mark.asyncio
@@ -100,8 +99,7 @@ async def test_help_lists_commands_and_stable_source_examples():
     text = message.answers[-1][0]
     assert "/reports" in text
     assert "/cancel" in text
-    assert "@durov" in text
-    assert "owner/repo" in text
+    assert "Открыть настройки" in text
 
 
 @pytest.mark.asyncio
@@ -113,7 +111,7 @@ async def test_cancel_clears_active_state_and_returns_to_menu():
 
 
 @pytest.mark.asyncio
-async def test_settings_shows_timezone_and_deepseek_action():
+async def test_settings_shows_timezone_only():
     message = FakeMessage()
     await settings_command(message, SimpleNamespace(timezone="Europe/Moscow"))
     assert "Europe/Moscow" in message.answers[-1][0]
@@ -122,5 +120,5 @@ async def test_settings_shows_timezone_and_deepseek_action():
         for row in message.answers[-1][1]["reply_markup"].inline_keyboard
         for button in row
     ]
-    assert "🔑 DeepSeek" in labels
+    assert "🔑 DeepSeek" not in labels
     assert "🌍 Часовой пояс" in labels
