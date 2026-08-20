@@ -48,11 +48,18 @@ export type SourceWriteRequest = {
 
 export type TelegramThemeParams = Record<string, string | undefined>;
 
+export type TelegramHapticFeedback = {
+  impactOccurred?(style: "light" | "medium" | "heavy" | "rigid" | "soft"): void;
+  notificationOccurred?(type: "error" | "success" | "warning"): void;
+  selectionChanged?(): void;
+};
+
 export type TelegramWebApp = {
   initData: string;
   themeParams?: TelegramThemeParams;
   BackButton?: object;
   MainButton?: object;
+  HapticFeedback?: TelegramHapticFeedback;
   ready(): void;
   expand(): void;
   close?(): void;

@@ -938,3 +938,240 @@ textarea:focus-visible {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* --- Settings-style collapsible sections --- */
+
+.form-section:has(.section-toggle) {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.section-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.section-toggle:hover {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+.section-toggle__icon {
+  display: inline-grid;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-size: 1.05rem;
+}
+
+.section-toggle__text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.section-toggle__title {
+  font-size: 1rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.section-toggle__summary {
+  overflow: hidden;
+  color: var(--hint);
+  font-size: 0.84rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.section-toggle__summary--error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.section-toggle__chevron {
+  flex-shrink: 0;
+  color: var(--hint);
+  font-size: 0.9rem;
+}
+
+.section-body {
+  display: grid;
+  padding: 4px 18px 20px;
+  gap: 17px;
+}
+
+.section-body--collapsed {
+  display: none;
+}
+
+/* --- Report summary card (edit screen) --- */
+
+.report-summary {
+  display: grid;
+  margin-bottom: 16px;
+  padding: 18px;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background:
+    radial-gradient(circle at 100% 0, color-mix(in srgb, var(--accent) 9%, transparent), transparent 70%),
+    var(--surface);
+}
+
+.report-summary__topline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.report-summary__topline h2 {
+  margin: 0;
+  overflow: hidden;
+  font-size: 1.25rem;
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-summary__meta {
+  margin: 0;
+  color: var(--hint);
+  font-size: 0.88rem;
+}
+
+/* --- Dashboard cards with inline switch --- */
+
+.report-card:has(.report-card__body) {
+  display: flex;
+  align-items: stretch;
+  padding: 0;
+  cursor: default;
+}
+
+.report-card__body {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  padding: 18px;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.report-card__meta--failed {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  padding: 18px 16px;
+  cursor: pointer;
+}
+
+.switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+
+.switch__track {
+  position: relative;
+  display: inline-block;
+  width: 46px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--hint) 32%, transparent);
+  transition: background 160ms ease;
+}
+
+.switch__track::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+  content: "";
+  transition: transform 160ms ease;
+}
+
+.switch input:checked + .switch__track {
+  background: var(--success);
+}
+
+.switch input:checked + .switch__track::after {
+  transform: translateX(18px);
+}
+
+.switch input:disabled + .switch__track {
+  opacity: 0.5;
+}
+
+.switch input:focus-visible + .switch__track {
+  outline: 3px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  outline-offset: 2px;
+}
+
+/* --- Onboarding empty state --- */
+
+.onboarding-steps {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  gap: 12px;
+  list-style: none;
+  text-align: left;
+}
+
+.onboarding-step {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--text);
+  font-size: 0.92rem;
+}
+
+.onboarding-step > span {
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  place-items: center;
+  align-self: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.onboarding-step--done {
+  color: var(--hint);
+}
+
+.onboarding-step--done > span {
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+  color: var(--success);
+}

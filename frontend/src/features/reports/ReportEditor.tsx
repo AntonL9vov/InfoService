@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api";
+import { CollapsibleSection } from "../../components/CollapsibleSection";
 import { ConfirmSheet } from "../../components/ConfirmSheet";
 import { FieldError } from "../../components/FieldError";
 import { telegram } from "../../telegram";
@@ -16,6 +17,7 @@ export type ReportDraft = {
   lookback_hours: number;
   ai_score_threshold: number;
   max_items: number;
+  min_items: number;
   categories: string[];
   exclusions: string[];
   custom_instruction: string | null;
@@ -87,6 +89,7 @@ function defaultDraft(defaults?: ReportDefaults): ReportDraft {
     lookback_hours: 24,
     ai_score_threshold: 7,
     max_items: 10,
+    min_items: 3,
     categories: [],
     exclusions: [],
     custom_instruction: null,
@@ -193,6 +196,11 @@ function validate(draft: ReportDraft): FieldErrors {
   if (!Number.isInteger(draft.max_items) || draft.max_items < 1 || draft.max_items > 30) {
     errors.max_items = "Укажите целое число от 1 до 30";
   }
+  if (!Number.isInteger(draft.min_items) || draft.min_items < 0 || draft.min_items > 30) {
+    errors.min_items = "Укажите целое число от 0 до 30";
+  } else if (Number.isInteger(draft.max_items) && draft.min_items > draft.max_items) {
+    errors.min_items = "Не больше максимума материалов";
+  }
   if ((draft.custom_instruction?.length ?? 0) > 2000) {
     errors.custom_instruction = "Не более 2000 символов";
   }
@@ -252,6 +260,7 @@ function numericTextFromDraft(draft: ReportDraft) {
     lookback_hours: String(draft.lookback_hours),
     ai_score_threshold: String(draft.ai_score_threshold),
     max_items: String(draft.max_items),
+    min_items: String(draft.min_items),
   };
 }
 
@@ -358,6 +367,7 @@ export function ReportEditor({
     setCreateUncertain(false);
     uncertainCreateDraft.current = null;
     setNotice({ kind: "success", text: "Сохранено" });
+    telegram.haptic("success");
     onSaved(saved);
   }, [defaults?.timezone, onSaved]);
 
@@ -517,6 +527,13 @@ export function ReportEditor({
     onBusyChange?.(busy);
   }, [onBusyChange]);
 
+  const [openSection, setOpenSection] = useState<string | null>(report ? null : "general");
+  const toggleSection = (id: string) => {
+    setOpenSection((current) => (current === id ? null : id));
+    telegram.haptic("selection");
+  };
+  const sectionHasError = (keys: (keyof ReportDraft)[]) => keys.some((key) => visibleErrors[key]);
+
   const [weeklyDay = "mon", weeklyTime = "09:00"] = draft.schedule_value.split(" ");
   const changeScheduleKind = (kind: ScheduleKind) => {
     const value = kind === "weekly" ? "mon 09:00" : kind === "cron" ? "0 9 * * *" : "09:00";
@@ -531,17 +548,37 @@ export function ReportEditor({
     clearTransientNotice();
   };
 
+  const selectionSummary = `порог ${numericText.ai_score_threshold || "?"} · ${numericText.min_items || "0"}–${numericText.max_items || "?"} материалов`;
+  const scheduleSummary = `${scheduleLabels[draft.schedule_kind]} · ${draft.schedule_value}${draft.enabled ? "" : " · выключен"}`;
+
   return (
     <>
-      <form className="report-editor" onSubmit={(event) => { event.preventDefault(); void save(); }} noValidate>
-      <section className="form-section" aria-labelledby="general-section">
-        <div className="section-heading">
-          <span className="section-kicker">01</span>
-          <h2 id="general-section">Основное</h2>
+      {serverReport ? (
+        <div className="report-summary">
+          <div className="report-summary__topline">
+            <h2>{draft.name || serverReport.name}</h2>
+            <span className={`status-pill ${draft.enabled ? "status-pill--enabled" : "status-pill--paused"}`}>
+              <span aria-hidden="true" />
+              {draft.enabled ? "Включён" : "Выключен"}
+            </span>
+          </div>
+          <p className="report-summary__meta">Следующий запуск: {localizedDate(serverReport.next_run_at)}</p>
         </div>
+      ) : null}
+      <form className="report-editor" onSubmit={(event) => { event.preventDefault(); void save(); }} noValidate>
+      <CollapsibleSection
+        icon="📝"
+        id="general"
+        title="Основное"
+        summary={`${draft.language === "ru" ? "Русский" : "English"} · период ${numericText.lookback_hours || "?"} ч`}
+        error={sectionHasError(["name", "lookback_hours"])}
+        open={openSection === "general"}
+        onToggle={() => toggleSection("general")}
+      >
         <div className="field">
           <label htmlFor="report-name">Название</label>
           <input id="report-name" {...fieldProps("name")} maxLength={255} value={draft.name} onChange={(event) => update("name", event.currentTarget.value)} />
+          <small>Название — это тема отчёта: по ней AI оценивает важность новостей</small>
           <FieldError id="name-error" message={visibleErrors.name} />
         </div>
         <div className="field-grid">
@@ -568,23 +605,19 @@ export function ReportEditor({
             />
             <FieldError id="lookback_hours-error" message={visibleErrors.lookback_hours} />
           </div>
-          <div className="field">
-            <label htmlFor="report-max-items">Максимум материалов</label>
-            <input
-              id="report-max-items"
-              {...fieldProps("max_items")}
-              max="30"
-              min="1"
-              type="number"
-              value={numericText.max_items}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                setNumericText((current) => ({ ...current, max_items: value }));
-                update("max_items", value === "" ? Number.NaN : Number(value));
-              }}
-            />
-            <FieldError id="max_items-error" message={visibleErrors.max_items} />
-          </div>
+        </div>
+      </CollapsibleSection>
+
+      <CollapsibleSection
+        icon="🎯"
+        id="selection"
+        title="Отбор материалов"
+        summary={selectionSummary}
+        error={sectionHasError(["ai_score_threshold", "max_items", "min_items", "categories", "exclusions"])}
+        open={openSection === "selection"}
+        onToggle={() => toggleSection("selection")}
+      >
+        <div className="field-grid">
           <div className="field">
             <label htmlFor="report-score">Минимальная AI-оценка</label>
             <input
@@ -603,13 +636,41 @@ export function ReportEditor({
             />
             <FieldError id="ai_score_threshold-error" message={visibleErrors.ai_score_threshold} />
           </div>
-        </div>
-      </section>
-
-      <section className="form-section" aria-labelledby="filters-section">
-        <div className="section-heading">
-          <span className="section-kicker">02</span>
-          <h2 id="filters-section">Фильтры</h2>
+          <div className="field">
+            <label htmlFor="report-max-items">Максимум материалов</label>
+            <input
+              id="report-max-items"
+              {...fieldProps("max_items")}
+              max="30"
+              min="1"
+              type="number"
+              value={numericText.max_items}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setNumericText((current) => ({ ...current, max_items: value }));
+                update("max_items", value === "" ? Number.NaN : Number(value));
+              }}
+            />
+            <FieldError id="max_items-error" message={visibleErrors.max_items} />
+          </div>
+          <div className="field">
+            <label htmlFor="report-min-items">Минимум материалов</label>
+            <input
+              id="report-min-items"
+              {...fieldProps("min_items")}
+              max="30"
+              min="0"
+              type="number"
+              value={numericText.min_items}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setNumericText((current) => ({ ...current, min_items: value }));
+                update("min_items", value === "" ? Number.NaN : Number(value));
+              }}
+            />
+            <small>Если порог прошло меньше — отчёт доберёт лучшими из остальных. 0 — выключить.</small>
+            <FieldError id="min_items-error" message={visibleErrors.min_items} />
+          </div>
         </div>
         <div className="field">
           <label htmlFor="report-categories">Категории</label>
@@ -641,18 +702,34 @@ export function ReportEditor({
           <small>Темы и слова, которые не должны попасть в отчёт</small>
           <FieldError id="exclusions-error" message={visibleErrors.exclusions} />
         </div>
+      </CollapsibleSection>
+
+      <CollapsibleSection
+        icon="🤖"
+        id="instruction"
+        title="Инструкция для AI"
+        summary={draft.custom_instruction ? "задана" : "не задана"}
+        error={sectionHasError(["custom_instruction"])}
+        open={openSection === "instruction"}
+        onToggle={() => toggleSection("instruction")}
+      >
         <div className="field">
           <label htmlFor="report-instruction">Инструкция для AI</label>
           <textarea id="report-instruction" {...fieldProps("custom_instruction")} maxLength={2000} rows={4} value={draft.custom_instruction ?? ""} onChange={(event) => update("custom_instruction", event.currentTarget.value || null)} />
+          <small>Дополнительные пожелания к отбору и стилю, свободным текстом</small>
           <FieldError id="custom_instruction-error" message={visibleErrors.custom_instruction} />
         </div>
-      </section>
+      </CollapsibleSection>
 
-      <section className="form-section" aria-labelledby="schedule-section">
-        <div className="section-heading">
-          <span className="section-kicker">03</span>
-          <h2 id="schedule-section">Расписание</h2>
-        </div>
+      <CollapsibleSection
+        icon="🗓️"
+        id="schedule"
+        title="Расписание"
+        summary={scheduleSummary}
+        error={sectionHasError(["schedule_kind", "schedule_value", "timezone"])}
+        open={openSection === "schedule"}
+        onToggle={() => toggleSection("schedule")}
+      >
         <div className="toggle-field">
           <label htmlFor="report-enabled">
             <strong>Отчёт включён</strong>
@@ -703,7 +780,7 @@ export function ReportEditor({
         {serverReport ? (
           <p className="next-run"><span>Следующий запуск</span><strong>{localizedDate(serverReport.next_run_at)}</strong></p>
         ) : null}
-      </section>
+      </CollapsibleSection>
 
       {notice ? (
         <div className={`notice notice--${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>

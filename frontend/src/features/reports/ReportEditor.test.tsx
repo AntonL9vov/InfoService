@@ -20,6 +20,7 @@ const reportFixture: ReportResponse = {
   lookback_hours: 24,
   ai_score_threshold: 7,
   max_items: 10,
+  min_items: 3,
   categories: ["AI"],
   exclusions: ["Реклама"],
   custom_instruction: "Предпочитать первоисточники",
@@ -152,6 +153,7 @@ describe("ReportEditor", () => {
       lookback_hours: 24,
       ai_score_threshold: 7,
       max_items: 10,
+      min_items: 3,
       categories: ["AI", "Наука"],
       exclusions: ["Реклама", "Спам"],
       custom_instruction: null,
@@ -796,5 +798,64 @@ describe("ReportEditor", () => {
 
     view.unmount();
     expect(disableClosingConfirmation.mock.calls.length).toBeGreaterThanOrEqual(disableCallsAfterSave);
+  });
+});
+
+describe("ReportEditor sections and min items", () => {
+  beforeEach(() => {
+    mockRequest.mockReset();
+  });
+
+  it("rejects a minimum above the maximum with an inline error", async () => {
+    render(
+      <ReportEditor report={reportFixture} onSaved={vi.fn()} />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Минимум материалов"), { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    expect(await screen.findByText("Не больше максимума материалов")).not.toBeNull();
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it("patches only min_items when adjusted", async () => {
+    mockRequest.mockResolvedValueOnce({ ...reportFixture, min_items: 5 });
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText("Минимум материалов"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(1));
+    const [, request] = mockRequest.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(request.body))).toEqual({ min_items: 5 });
+  });
+
+  it("keeps sections collapsed for an existing report and expands one at a time", () => {
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} />);
+
+    const general = screen.getByRole("button", { name: /Основное/ });
+    const selection = screen.getByRole("button", { name: /Отбор материалов/ });
+    expect(general.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(general);
+    expect(general.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(selection);
+    expect(selection.getAttribute("aria-expanded")).toBe("true");
+    expect(general.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("shows live value previews in section headers", () => {
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: /порог 7 · 3–10 материалов/ })).not.toBeNull();
+    expect(screen.getByRole("button", { name: /Каждый день · 09:00/ })).not.toBeNull();
+  });
+
+  it("shows the report summary card with status and next run", () => {
+    render(<ReportEditor report={reportFixture} onSaved={vi.fn()} />);
+
+    expect(screen.getByRole("heading", { name: "AI daily" })).not.toBeNull();
+    expect(screen.getByText("Включён")).not.toBeNull();
   });
 });

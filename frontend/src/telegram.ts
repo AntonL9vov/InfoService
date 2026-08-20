@@ -127,6 +127,13 @@ export const telegram = {
     webApp()?.close?.();
   },
 
+  haptic(kind: "success" | "error" | "selection"): void {
+    const feedback = webApp()?.HapticFeedback;
+    if (!feedback) return;
+    if (kind === "selection") feedback.selectionChanged?.();
+    else feedback.notificationOccurred?.(kind);
+  },
+
   theme(): TelegramThemeParams {
     return webApp()?.themeParams ?? {};
   },

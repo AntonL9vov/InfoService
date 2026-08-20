@@ -50,6 +50,7 @@ const report = {
   lookback_hours: 24,
   ai_score_threshold: 7,
   max_items: 10,
+  min_items: 3,
   categories: ["AI"],
   exclusions: [],
   custom_instruction: "Только первоисточники",
@@ -99,7 +100,7 @@ describe("App dashboard and navigation", () => {
 
     const card = await screen.findByRole("button", { name: /AI daily/ });
     expect(card.textContent).toContain("3 источника");
-    expect(card.textContent).toContain("Включён");
+    expect(screen.getByLabelText("Отчёт «AI daily» включён")).not.toBeNull();
     fireEvent.click(card);
 
     expect(await screen.findByRole("heading", { name: "Настройка отчёта" })).not.toBeNull();
@@ -206,7 +207,7 @@ describe("App dashboard and navigation", () => {
 
     mockRequest.mockResolvedValueOnce({ ...bootstrap, reports: [] });
     fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
-    expect(await screen.findByText("У вас пока нет отчётов")).not.toBeNull();
+    expect(await screen.findByText("Соберём первый отчёт")).not.toBeNull();
   });
 
   it("opens report creation and global credentials navigation", async () => {
@@ -370,7 +371,7 @@ describe("App dashboard and navigation", () => {
     expect(screen.getByRole("heading", { name: "Настройка отчёта" })).not.toBeNull();
     await act(async () => { resolveDelete?.(); });
 
-    expect(await screen.findByText("У вас пока нет отчётов")).not.toBeNull();
+    expect(await screen.findByText("Соберём первый отчёт")).not.toBeNull();
   });
 
   it("blocks Back while credential PUT is pending", async () => {
@@ -516,13 +517,76 @@ describe("App dashboard and navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Сохранить ключ" }));
     await screen.findByText("sk-…next");
     backButton.emitClick();
-    expect((await screen.findByRole("button", { name: /AI daily/ })).textContent).toContain("Включён");
+    expect(((await screen.findByLabelText("Отчёт «AI daily» включён")) as HTMLInputElement).checked).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "API-ключи" }));
     fireEvent.click(screen.getByRole("button", { name: "Удалить ключ" }));
     fireEvent.click(screen.getByRole("button", { name: "Да, удалить" }));
     await screen.findByText(/DeepSeek удалён/);
     backButton.emitClick();
-    expect((await screen.findByRole("button", { name: /AI daily/ })).textContent).toContain("Выключен");
+    expect(((await screen.findByLabelText("Отчёт «AI daily» включён")) as HTMLInputElement).checked).toBe(false);
+  });
+});
+
+describe("App dashboard status and deep links", () => {
+  beforeEach(() => {
+    mockRequest.mockReset();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("shows the last run outcome on report cards", async () => {
+    mockRequest.mockResolvedValueOnce({
+      ...bootstrap,
+      reports: [{
+        ...reportSummary,
+        last_run: { status: "succeeded", items_selected: 5, finished_at: "2026-08-20T06:04:00Z" },
+      }],
+    });
+    render(<App />);
+
+    const card = await screen.findByRole("button", { name: /AI daily/ });
+    expect(card.textContent).toContain("Последний запуск: 5 материалов");
+  });
+
+  it("marks a failed last run on the card", async () => {
+    mockRequest.mockResolvedValueOnce({
+      ...bootstrap,
+      reports: [{
+        ...reportSummary,
+        last_run: { status: "failed", items_selected: 0, finished_at: null },
+      }],
+    });
+    render(<App />);
+
+    const card = await screen.findByRole("button", { name: /AI daily/ });
+    expect(card.textContent).toContain("Последний запуск не удался");
+  });
+
+  it("toggles a report from the dashboard with a PATCH", async () => {
+    mockRequest
+      .mockResolvedValueOnce(bootstrap)
+      .mockResolvedValueOnce({ id: reportSummary.id, enabled: false, next_run_at: null });
+    render(<App />);
+
+    const toggle = await screen.findByLabelText("Отчёт «AI daily» включён");
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(2));
+    const [path, request] = mockRequest.mock.calls[1] as [string, RequestInit];
+    expect(path).toBe(`/api/v1/reports/${reportSummary.id}`);
+    expect(request.method).toBe("PATCH");
+    expect(JSON.parse(String(request.body))).toEqual({ enabled: false });
+    await waitFor(() => expect((screen.getByLabelText("Отчёт «AI daily» включён") as HTMLInputElement).checked).toBe(false));
+  });
+
+  it("opens a report directly from the bot deep link", async () => {
+    window.history.replaceState(null, "", `/?report=${reportSummary.id}`);
+    mockRequest
+      .mockResolvedValueOnce(bootstrap)
+      .mockResolvedValueOnce(report);
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Настройка отчёта" });
+    expect(mockRequest.mock.calls[1][0]).toBe(`/api/v1/reports/${reportSummary.id}`);
   });
 });

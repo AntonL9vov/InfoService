@@ -18,12 +18,19 @@ import {
 import { telegram } from "./telegram";
 import type { SourceFormDefinition } from "./types";
 
+export type ReportLastRun = {
+  status: string;
+  items_selected: number;
+  finished_at: string | null;
+};
+
 export type ReportSummary = {
   id: string;
   name: string;
   enabled: boolean;
   next_run_at: string | null;
   source_count: number;
+  last_run?: ReportLastRun | null;
 };
 
 type BootstrapResponse = {
@@ -68,7 +75,9 @@ export function App() {
   const [authExpired, setAuthExpired] = useState(false);
   const [confirmCredentialExit, setConfirmCredentialExit] = useState(false);
   const [editorBusy, setEditorBusy] = useState(false);
+  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(new Set());
   const started = useRef(false);
+  const deepLinkConsumed = useRef(false);
   const reportRequestId = useRef(0);
   const navigationEpoch = useRef(0);
   const credentialDirtyRef = useRef(false);
@@ -181,6 +190,7 @@ export function App() {
         enabled: saved.enabled,
         next_run_at: saved.next_run_at,
         source_count: existing?.source_count ?? 0,
+        last_run: existing?.last_run ?? null,
       };
       return {
         ...current,
@@ -202,6 +212,44 @@ export function App() {
     } : current);
     if (navigationEpoch.current === editorEpoch) finishDashboard();
   }, [finishDashboard]);
+
+  const handleToggleReport = useCallback(async (summary: ReportSummary, enabled: boolean) => {
+    setTogglingIds((current) => new Set(current).add(summary.id));
+    try {
+      const saved = await api.request<{ id: string; enabled: boolean; next_run_at: string | null }>(
+        `/api/v1/reports/${summary.id}`,
+        { method: "PATCH", body: JSON.stringify({ enabled }) },
+      );
+      telegram.haptic("success");
+      setBootstrap((current) => current ? {
+        ...current,
+        reports: current.reports.map((item) => item.id === summary.id ? {
+          ...item,
+          enabled: saved.enabled,
+          next_run_at: saved.next_run_at,
+        } : item),
+      } : current);
+    } catch (error) {
+      telegram.haptic("error");
+      if (error instanceof ApiError && error.status === 401) setAuthExpired(true);
+    } finally {
+      setTogglingIds((current) => {
+        const next = new Set(current);
+        next.delete(summary.id);
+        return next;
+      });
+    }
+  }, []);
+
+  // A report card button in the bot opens the app with ?report=<id>.
+  useEffect(() => {
+    if (!bootstrap || deepLinkConsumed.current) return;
+    deepLinkConsumed.current = true;
+    const requested = new URLSearchParams(window.location.search).get("report");
+    if (!requested) return;
+    const summary = bootstrap.reports.find((item) => item.id === requested);
+    if (summary) void openReport(summary);
+  }, [bootstrap, openReport]);
 
   const handleSourceCount = useCallback((reportId: string, sourceCount: number) => {
     setBootstrap((current) => {
@@ -346,6 +394,9 @@ export function App() {
     <AppShell title="Мои отчёты">
       <Dashboard
         reports={bootstrap.reports}
+        deepseekPresent={bootstrap.deepseek.present}
+        togglingIds={togglingIds}
+        onToggleReport={(summary, enabled) => void handleToggleReport(summary, enabled)}
         onCreate={() => {
           navigationEpoch.current += 1;
           setNavigation({ screen: "report-create" });

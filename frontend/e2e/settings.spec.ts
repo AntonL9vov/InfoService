@@ -119,6 +119,7 @@ test("persists an authenticated cross-origin Mini App settings journey", async (
   await sourceEditor.getByRole("button", { name: "Сохранить", exact: true }).click();
   await expect(page.getByText("E2E RSS", { exact: true })).toBeVisible();
 
+  await page.getByRole("button", { name: /Расписание/ }).click();
   await page.getByLabel("Тип расписания").selectOption("weekdays");
   await page.getByLabel("Время").fill("08:30");
   await page.locator("form.report-editor").getByRole("button", {
@@ -133,7 +134,9 @@ test("persists an authenticated cross-origin Mini App settings journey", async (
   await page.reload();
   await expect(page.getByText("E2E report", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: /E2E report/ }).click();
+  await page.getByRole("button", { name: /Основное/ }).click();
   await expect(page.getByLabel("Название")).toHaveValue("E2E report");
+  await page.getByRole("button", { name: /Расписание/ }).click();
   await expect(page.getByLabel("Тип расписания")).toHaveValue("weekdays");
   await expect(page.getByLabel("Время")).toHaveValue("08:30");
   await expect(page.getByLabel("Часовой пояс")).toHaveValue("Europe/Moscow");
