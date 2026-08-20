@@ -263,6 +263,12 @@ MINI_APP_URL=https://replace.pages.dev
 MINI_APP_ORIGIN=https://replace.pages.dev
 ```
 
+**Mini App — единственный интерфейс настройки.** Чатовые мастера (создание
+отчёта, правила, источники, ключ DeepSeek) удалены из бота: без заполненного
+`MINI_APP_URL` пользователи смогут только получать отчёты и пользоваться
+быстрыми действиями, но не настраивать их. Заполните эти переменные до первого
+запуска.
+
 `MINI_APP_URL` и `MINI_APP_ORIGIN` должны быть одним и тем же **точным origin**
 полученного production Pages URL: схема `https`, hostname, без пути, query,
 fragment и завершающего `/`. Файл уже принадлежит `infoservice-deploy` и имеет
